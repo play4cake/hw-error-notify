@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+# hw-error-notify — следит за журналом ядра и шлёт в Telegram аппаратные ошибки: MCE (машинная проверка процессора),
+# EDAC (ошибки памяти), PCIe AER, APEI/GHES/BERT (ошибки, о которых сообщила прошивка), Memory failure, NMI от железа.
+# Ставится командой «install.sh install» в /usr/local/sbin, работает как служба hw-error-notify.service.
+#
+#   hw-error-notify watch           следить за журналом ядра и слать события в Telegram (так запускает служба)
+#   hw-error-notify scan [АРГ…]     только показать, что нашлось бы в журнале (по умолчанию -b — текущая загрузка;
+#                                   например: scan --since -30d); ничего не отправляет
+#   hw-error-notify test            отправить в Telegram проверочное сообщение (проверка бота и чата)
+#   hw-error-notify selftest        записать в журнал ядра проверочную строку — служба должна прислать её в Telegram
+#                                   (проверка всей цепочки: журнал → служба → Telegram); нужен root
+#   hw-error-notify version
+#
+# 2026-12-27: сделано после записи «[Hardware Error]: System Fatal error» на ПК с Ryzen 7 5800X3D (ядро 7.0) —
+# о таких записях надо узнавать сразу, а не при случайном просмотре журнала. Та запись оказалась ложной: ядро
+# опрашивает на втором и следующих ядрах Zen 3 банки MCA, которых там нет (IPID = 0), и принимает мусор за ошибку
+# (патч «x86/mce/amd: Don't poll unpopulated SMCA banks», ноябрь 2026). Такие события тоже присылаются, но без звука
+# и с пометкой «похоже на ложную запись ядра» — см. is_bogus().
+#
+# Устройство: один процесс «journalctl -f -o json _TRANSPORT=kernel». Строки, похожие на аппаратную ошибку
+# (MATCH, кроме IGNORE), собираются в событие: ядро пишет одну ошибку пачкой строк, пачка — строки с промежутком
+# ≤ GROUP_GAP_S секунд. Одно событие — одно сообщение. Одна категория (mce/edac/aer/…) — не чаще раза в RATE_S
+# секунд: остальное считается и приходит одной сводкой. Место в журнале (курсор) хранится в STATE_DIR — после
+# перезапуска и перезагрузки служба дочитывает пропущенное, в том числе строки, записанные прямо перед сбоем.
+# Нет связи с Telegram (домашний ПК без VPN: api.telegram.org из РФ напрямую недоступен) — сообщение ждёт в очереди
+# STATE_DIR/queue.json и уходит, когда связь появится; TG_API_URL в файле бота — свой адрес Bot API (ретранслятор).
+import html
+import json
+import os
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+VERSION = "1.0.0"
+NAME = "hw-error-notify"
+
+# Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
+# Служба получает его через systemd (LoadCredential=notify.env), ручные команды от root читают сам файл.
+NOTIFY_ENV = os.environ.get("HWERR_NOTIFY_ENV", "/etc/container-notify.env")
+CRED_NAME = "notify.env"
+STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/hw-error-notify").split(":")[0]
+TG_API = os.environ.get("HWERR_TG_API", "https://api.telegram.org")
+JOURNALCTL = os.environ.get("HWERR_JOURNALCTL", "journalctl")
+KMSG = os.environ.get("HWERR_KMSG", "/dev/kmsg")
+
+
+def _num(name, default):
+    v = os.environ.get(name, "")
+    return float(v) if re.fullmatch(r"\d+(\.\d+)?", v) else default
+
+
+GROUP_GAP_S = _num("HWERR_GROUP_GAP_S", 3.0)   # строки одного события идут подряд, обычно за доли секунды
+RATE_S = _num("HWERR_RATE_S", 600.0)           # одна категория — не чаще раза в 10 минут
+TG_RETRY_S = _num("HWERR_TG_RETRY_S", 5.0)
+QUEUE_RETRY_S = _num("HWERR_QUEUE_RETRY_S", 300.0)   # неотправленное — повтор раз в 5 мин
+QUEUE_MAX = 30                                 # неотправленных сообщений храним не больше (старые выпадают)
+CURSOR_SAVE_S = 10.0                           # курсор пишем на диск не чаще раза в 10 с
+MAX_LINES = 25                                 # строк события в сообщении
+MAX_LINE_LEN = 300
+SELFTEST_TEXT = "hw-error-notify self-test: проверка цепочки журнал -> служба -> Telegram (это не ошибка)"
+
+# Строки журнала ядра, которые считаем аппаратной ошибкой.
+MATCH = re.compile(r"""
+    \[Hardware\ Error\]                                   # MCE (AMD/Intel), APEI GHES, BERT
+  | \bmce:.*\bMachine\ [Cc]heck
+  | \bMachine\ [Cc]heck\ (events\ logged|Exception)
+  | \bEDAC\b.*\b\d+\ (CE|UE)\b                            # EDAC MC0: 1 CE on …
+  | \bEDAC\b.*\b(?:un)?corrected\ error
+  | \bAER:.*\b(?:[Cc]orrected|[Uu]ncorrect(?:ed|able)|[Ff]atal|[Nn]on-[Ff]atal|Multiple)\b
+  | \bMemory\ failure:
+  | \bNMI\b.*\b(?:SERR|IOCK|unknown\ reason)
+  | \bhw-error-notify\ self-test\b
+""", re.X)
+# Служебные строки загрузки, в которых есть те же слова, но это не ошибки.
+IGNORE = re.compile(
+    r"enabled with IRQ|In-kernel MCE decoding enabled|EDAC MC: Ver|Thermal monitoring enabled"
+    r"|AER: enabled|HEST: |GHES: APEI firmware first mode|BERT: Boot Error Record Table support"
+    r"|Error Record Serialization Table")
+# Продолжение уже начатого события (только внутри него): подробности PCIe AER идут строками без ключевых слов.
+CONT = re.compile(r"PCIe Bus Error|error status/mask=|(?:^|:)\s+\[\s?\d+\]\s+[A-Za-z]|TLP Header|AER: +\w")
+FATAL = re.compile(r"Fatal|fatal|Uncorrect|uncorrect|\bUE\b|\bPCC\b|Memory failure|Machine Check Exception"
+                   r"|event severity: (?:fatal|recoverable)")
+CORRECTED = re.compile(r"Corrected|corrected|\bCE\b|Deferred|deferred")
+
+TITLES = {
+    "mce": "Ошибка процессора (MCE)",
+    "apei": "Ошибка от прошивки (APEI)",
+    "edac": "Ошибка памяти (EDAC)",
+    "aer": "Ошибка шины PCIe (AER)",
+    "memory": "Повреждённая страница памяти",
+    "nmi": "NMI от железа",
+    "selftest": "Самопроверка hw-error-notify",
+}
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def is_match(line):
+    return bool(MATCH.search(line)) and not IGNORE.search(line)
+
+
+def wanted(line, in_group):
+    """Строка начинает событие (is_match) или продолжает уже открытое (CONT)."""
+    return is_match(line) or (in_group and bool(CONT.search(line)) and not IGNORE.search(line))
+
+
+def category(line):
+    if "hw-error-notify self-test" in line:
+        return "selftest"
+    if re.search(r"APEI|GHES|BERT|event severity|Hardware error from", line):
+        return "apei"
+    if "EDAC" in line:
+        return "edac"
+    if "AER" in line:
+        return "aer"
+    if "Memory failure" in line:
+        return "memory"
+    if re.search(r"\bNMI\b", line):
+        return "nmi"
+    return "mce"
+
+
+def is_bogus(lines):
+    # Ложная запись ядра на AMD (Zen 3 и др.): банк MCA, которого нет на этом ядре процессора. Признаки — декодер
+    # не знает банк («Bank N is reserved») и IPID равен 0 (у настоящего банка IPID задаёт блок процессора).
+    text = "\n".join(lines)
+    return bool(re.search(r"Bank \d+ is reserved", text) and re.search(r"IPID: 0x0+\b", text))
+
+
+def severity(lines):
+    text = "\n".join(lines)
+    if FATAL.search(text):
+        return "fatal"
+    if CORRECTED.search(text):
+        return "corrected"
+    return "unknown"
+
+
+class Group:
+    """Одно событие: строки ядра, записанные подряд (промежуток ≤ GROUP_GAP_S)."""
+
+    def __init__(self, ts, line):
+        self.first_ts = self.last_ts = ts
+        self.lines = [line]
+        self.cat = category(line)
+
+    def add(self, ts, line):
+        self.last_ts = ts
+        self.lines.append(line)
+
+
+def build_message(g, host, suppressed=0, since_ts=None):
+    """Текст сообщения (HTML) и громкость: громко — только неисправленные ошибки, не похожие на ложные."""
+    bogus = g.cat == "mce" and is_bogus(g.lines)
+    sev = severity(g.lines)
+    if g.cat == "selftest":
+        icon, loud = "✅", False
+    elif bogus:
+        icon, loud = "🟡", False
+    elif sev == "fatal":
+        icon, loud = "🔴", True
+    elif sev == "corrected":
+        icon, loud = "🟡", False
+    else:
+        icon, loud = "🟠", True
+    when = time.strftime("%d.%m %H:%M:%S", time.localtime(g.first_ts))
+    sev_ru = {"fatal": "неисправленная", "corrected": "исправленная", "unknown": "тип не ясен"}[sev]
+    head = f"{icon} <b>{html.escape(TITLES[g.cat])}</b>"
+    if g.cat != "selftest":
+        head += f" · {sev_ru}"
+    parts = [head, f"🕒 {when}"]
+    shown = [ln[:MAX_LINE_LEN] + ("…" if len(ln) > MAX_LINE_LEN else "") for ln in g.lines[:MAX_LINES]]
+    body = "\n".join(shown)
+    if len(g.lines) > MAX_LINES:
+        body += f"\n… и ещё {len(g.lines) - MAX_LINES} строк (весь текст: journalctl -k)"
+    parts.append(f"<pre>{html.escape(body)}</pre>")
+    if bogus:
+        parts.append("⚠️ Похоже на ложную запись ядра, а не на сбой железа: банк MCA не существует на этом ядре "
+                     "процессора (IPID = 0, декодер: «Bank is reserved»). Известная ошибка ядер 6.18–7.0 на AMD "
+                     "(Zen 3): опрос пустых банков SMCA. Тревожно, если появятся записи с ненулевым IPID, "
+                     "зависания или перезагрузки.")
+    if suppressed:
+        since = time.strftime("%H:%M", time.localtime(since_ts)) if since_ts else "?"
+        parts.append(f"<i>+ ещё {suppressed} таких же событий с {since} (одна категория — не чаще раза "
+                     f"в {int(RATE_S // 60)} мин; показано последнее)</i>")
+    parts.append(f"<i>🖥 {html.escape(host)} · {NAME}</i>")
+    return "\n".join(parts), loud
+
+
+# --- Telegram ---------------------------------------------------------------------------------------------------
+def parse_env(text):
+    """Ключ=значение по строкам, без выполнения файла (строки «$(…)» — просто текст); последнее значение главнее."""
+    out = {}
+    for raw in text.splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$", raw)
+        if not m:
+            continue
+        v = m.group(2).strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        out[m.group(1)] = v
+    return out
+
+
+def load_notify_env(path=None, check_owner=True):
+    """Бот из файла. Служба: файл из systemd-credentials (его готовит systemd от root). Вручную: файл должен
+    принадлежать root и не меняться группой и другими — иначе токен и подпись могли подменить."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if path is None and cred_dir and os.path.isfile(os.path.join(cred_dir, CRED_NAME)):
+        path, check_owner = os.path.join(cred_dir, CRED_NAME), False
+    path = path or NOTIFY_ENV
+    try:
+        st = os.stat(path)
+        if check_owner and (st.st_uid != 0 or st.st_mode & 0o022):
+            log(f"{path}: владелец не root или файл могут менять другие (нужно root, 600) — Telegram пропущен")
+            return None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            env = parse_env(f.read())
+    except OSError as e:
+        log(f"нет доступа к файлу бота {path} ({type(e).__name__}) — события только в журнале службы")
+        return None
+    token, chat = env.get("TG_BOT_TOKEN", ""), env.get("TG_CHAT_ID", "")
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+        log(f"TG_BOT_TOKEN в {path} пустой или не похож на токен — Telegram пропущен")
+        return None
+    if not re.fullmatch(r"-?[0-9]+|@[A-Za-z0-9_]+", chat):
+        log(f"TG_CHAT_ID в {path} не похож на id чата — Telegram пропущен")
+        return None
+    thread = env.get("TG_THREAD_ID", "")
+    # TG_API_URL — свой адрес Bot API (ретранслятор, если api.telegram.org с машины недоступен); только https://
+    api = env.get("TG_API_URL", "").rstrip("/")
+    if api and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?", api):
+        log(f"TG_API_URL в {path} не похож на https-адрес — беру {TG_API}")
+        api = ""
+    return {"token": token, "chat": chat, "thread": thread if thread.isdigit() else "",
+            "host": env.get("HOST_LABEL", "") or socket.gethostname().split(".")[0], "api": api or TG_API}
+
+
+def tg_send(cfg, text, loud, attempts=3):
+    data = {"chat_id": cfg["chat"], "text": text, "parse_mode": "HTML",
+            "disable_notification": "false" if loud else "true", "disable_web_page_preview": "true"}
+    if cfg["thread"]:
+        data["message_thread_id"] = cfg["thread"]
+    body = urllib.parse.urlencode(data).encode()
+    url = f"{cfg.get('api') or TG_API}/bot{cfg['token']}/sendMessage"
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, body), timeout=20) as r:
+                if r.status == 200:
+                    return True
+                err = f"HTTP {r.status}"
+        except urllib.error.HTTPError as e:   # в тексте ошибок нет адреса — токен не попадает в журнал
+            err = f"HTTP {e.code}"
+            e.close()
+        except (urllib.error.URLError, OSError) as e:
+            err = type(e).__name__
+        log(f"Telegram: попытка {attempt + 1} не удалась ({err})")
+        if attempt + 1 < attempts:
+            time.sleep(TG_RETRY_S)
+    return False
+
+
+# --- журнал -----------------------------------------------------------------------------------------------------
+def entry_fields(line):
+    """(курсор, время, текст) из строки «journalctl -o json» или None."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    msg = d.get("MESSAGE", "")
+    if isinstance(msg, list):   # не-UTF-8 текст журнал отдаёт массивом байтов
+        msg = bytes(b & 0xFF for b in msg if isinstance(b, int)).decode("utf-8", "replace")
+    if not isinstance(msg, str):
+        msg = ""
+    try:
+        ts = int(d.get("__REALTIME_TIMESTAMP", "0")) / 1e6
+    except ValueError:
+        ts = time.time()
+    return d.get("__CURSOR"), ts, msg.rstrip()
+
+
+def iter_groups(entries):
+    """Собрать события из потока (курсор, время, текст) — для scan и тестов."""
+    g = None
+    for _cur, ts, msg in entries:
+        if g and ts - g.last_ts > GROUP_GAP_S:
+            yield g
+            g = None
+        if not wanted(msg, g is not None):
+            continue
+        if g:
+            g.add(ts, msg)
+        else:
+            g = Group(ts, msg)
+    if g:
+        yield g
+
+
+class Watcher:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.host = cfg["host"] if cfg else socket.gethostname().split(".")[0]
+        self.group = None
+        self.group_seen = 0.0              # когда (по часам службы) пришла последняя строка события
+        self.last_sent = {}                # категория → время отправки
+        self.suppressed = {}               # категория → [сколько, с какого времени, последнее событие]
+        self.cursor = None                 # последняя обработанная запись
+        self.safe_cursor = None            # до какой записи всё отправлено (его и сохраняем)
+        self.saved = None
+        self.saved_at = 0.0
+        self.cursor_file = os.path.join(STATE_DIR, "cursor")
+        # Очередь неотправленного: нет связи с Telegram (домашний ПК без VPN, сбой сети) — сообщение не теряется,
+        # хранится в STATE_DIR/queue.json и уходит, когда связь появится (с пометкой «задержано»).
+        self.queue_file = os.path.join(STATE_DIR, "queue.json")
+        self.queue = self.load_queue()
+        self.queue_try = 0.0
+
+    # курсор
+    def load_cursor(self):
+        try:
+            with open(self.cursor_file, encoding="ascii") as f:
+                c = f.read().strip()
+            return c if re.fullmatch(r"[\x21-\x7e]{1,1024}", c) else None
+        except OSError:
+            return None
+
+    def save_cursor(self, force=False):
+        c = self.safe_cursor
+        if not c or c == self.saved or (not force and time.monotonic() - self.saved_at < CURSOR_SAVE_S):
+            return
+        tmp = self.cursor_file + ".tmp"
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(tmp, "w", encoding="ascii") as f:
+                f.write(c + "\n")
+            os.replace(tmp, self.cursor_file)
+            self.saved, self.saved_at = c, time.monotonic()
+        except OSError as e:
+            log(f"не удалось сохранить курсор ({type(e).__name__})")
+
+    # очередь неотправленного
+    def load_queue(self):
+        try:
+            with open(self.queue_file, encoding="utf-8") as f:
+                q = json.load(f)
+            return [m for m in q if isinstance(m, dict) and isinstance(m.get("text"), str)][-QUEUE_MAX:]
+        except (OSError, ValueError):
+            return []
+
+    def save_queue(self):
+        tmp = self.queue_file + ".tmp"
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.queue, f, ensure_ascii=False)
+            os.replace(tmp, self.queue_file)
+        except OSError as e:
+            log(f"не удалось сохранить очередь ({type(e).__name__})")
+
+    def retry_queue(self, force=False):
+        if not self.queue or not self.cfg or (not force and time.monotonic() - self.queue_try < QUEUE_RETRY_S):
+            return
+        self.queue_try = time.monotonic()
+        while self.queue:
+            m = self.queue[0]
+            late = time.strftime("%d.%m %H:%M", time.localtime(m.get("ts", time.time())))
+            text = m["text"] + f"\n<i>⏳ задержано: не было связи с Telegram (событие отправлялось {late})</i>"
+            if not tg_send(self.cfg, text, bool(m.get("loud")), attempts=1):
+                log(f"очередь: связи с Telegram всё ещё нет, ждут {len(self.queue)}")
+                break
+            self.queue.pop(0)
+            log(f"очередь: задержанное сообщение отправлено, осталось {len(self.queue)}")
+        self.save_queue()
+
+    # события
+    def feed(self, cursor, ts, msg):
+        # сначала закрыть старое событие — курсор при этом ещё на предыдущей записи (она последняя в событии)
+        if self.group and ts - self.group.last_ts > GROUP_GAP_S:
+            self.flush()
+        if wanted(msg, self.group is not None):
+            if self.group:
+                self.group.add(ts, msg)
+            else:
+                self.group = Group(ts, msg)
+            self.group_seen = time.monotonic()
+        self.cursor = cursor
+        if not self.group:
+            self.safe_cursor = cursor
+
+    def tick(self):
+        if self.group and time.monotonic() - self.group_seen > GROUP_GAP_S:
+            self.flush()
+        now = time.time()
+        for cat, (n, since, g) in list(self.suppressed.items()):
+            if n and now - self.last_sent.get(cat, 0) >= RATE_S:
+                del self.suppressed[cat]
+                self.send(g, n - 1, since)   # последнее отложенное событие + сколько было до него
+        self.retry_queue()
+        self.save_cursor()
+
+    def flush(self):
+        g, self.group = self.group, None
+        if not g:
+            return
+        self.safe_cursor = self.cursor
+        now = time.time()
+        if g.cat != "selftest" and now - self.last_sent.get(g.cat, 0) < RATE_S:
+            n, since, _ = self.suppressed.get(g.cat, [0, g.first_ts, None])
+            self.suppressed[g.cat] = [n + 1, since, g]
+            log(f"событие {g.cat}: {len(g.lines)} строк — отложено (лимит, всего отложено {n + 1})")
+            return
+        self.send(g)
+
+    def send(self, g, suppressed=0, since_ts=None):
+        text, loud = build_message(g, self.host, suppressed, since_ts)
+        kind = "ложное(?)" if g.cat == "mce" and is_bogus(g.lines) else severity(g.lines)
+        self.last_sent[g.cat] = time.time()
+        if not self.cfg:
+            log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram не настроен")
+            return
+        ok = not self.queue and tg_send(self.cfg, text, loud)   # очередь не пуста — связи нет, не ждём 3 попытки
+        if not ok:
+            self.queue = (self.queue + [{"text": text, "loud": loud, "ts": time.time()}])[-QUEUE_MAX:]
+            self.queue_try = time.monotonic()
+            self.save_queue()
+        log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram: "
+            + ("отправлено" if ok else f"НЕ отправлено, в очереди ({len(self.queue)}), повтор раз в "
+               f"{int(QUEUE_RETRY_S // 60)} мин"))
+
+    def finish(self):
+        self.flush()
+        for n, since, g in list(self.suppressed.values()):
+            self.send(g, n - 1, since)
+        self.suppressed.clear()
+        self.save_queue()
+        self.safe_cursor = self.cursor
+        self.save_cursor(force=True)
+
+
+def journal_cmd(cursor):
+    # _TRANSPORT=kernel, а не -k: -k включает -b, и строки прошлой загрузки (перед сбоем) были бы потеряны.
+    cmd = [JOURNALCTL, "-f", "-o", "json", "--no-pager", "--output-fields=MESSAGE", "_TRANSPORT=kernel"]
+    return cmd + (["--after-cursor", cursor] if cursor else ["-n", "0"])
+
+
+def cmd_watch():
+    cfg = load_notify_env()
+    w = Watcher(cfg)
+    cursor = w.load_cursor()
+    if w.queue:
+        log(f"в очереди {len(w.queue)} неотправленных сообщений — пробую отправить")
+        w.retry_queue(force=True)
+    log(f"{NAME} {VERSION}: слежу за журналом ядра"
+        + (" с сохранённого места" if cursor else " с текущего момента (первый запуск)")
+        + ("" if cfg else "; Telegram НЕ настроен — только журнал службы"))
+    stop = []
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stop.append(1))
+    p = subprocess.Popen(journal_cmd(cursor), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    fd, buf, rc = p.stdout.fileno(), b"", 0
+    while not stop:
+        try:
+            r, _, _ = select.select([fd], [], [], 1.0)
+        except InterruptedError:
+            continue
+        if r:
+            chunk = os.read(fd, 65536)
+            if not chunk:   # journalctl завершился — пусть systemd перезапустит службу
+                log(f"journalctl завершился (код {p.wait()}) — выхожу, systemd перезапустит")
+                rc = 1
+                break
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            for raw in lines:
+                e = entry_fields(raw)
+                if e and e[0]:
+                    w.feed(*e)
+        w.tick()
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    w.finish()
+    return rc
+
+
+def cmd_scan(args):
+    cmd = [JOURNALCTL, "-o", "json", "--no-pager", "--output-fields=MESSAGE", "_TRANSPORT=kernel"] + (args or ["-b"])
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode:
+        log(f"journalctl: код {p.returncode}: {p.stderr.decode(errors='replace').strip()[:300]}")
+        return 1
+    entries = filter(None, (entry_fields(ln) for ln in p.stdout.splitlines()))
+    n = 0
+    for g in iter_groups(entries):
+        n += 1
+        kind = "ПОХОЖЕ НА ЛОЖНУЮ ЗАПИСЬ ЯДРА" if g.cat == "mce" and is_bogus(g.lines) else severity(g.lines)
+        print(f"=== {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(g.first_ts))} {TITLES[g.cat]} [{kind}]")
+        print("\n".join("    " + ln for ln in g.lines))
+    print(f"событий: {n}")
+    return 0
+
+
+def cmd_test():
+    cfg = load_notify_env()
+    if not cfg:
+        return 1
+    text = (f"✅ <b>Проверка {NAME}</b>\nБот и чат настроены: сюда придут аппаратные ошибки из журнала ядра "
+            f"(MCE, EDAC, PCIe AER, APEI).\n<i>🖥 {html.escape(cfg['host'])} · {NAME} {VERSION}</i>")
+    ok = tg_send(cfg, text, False)
+    log("Telegram: отправлено" if ok else "Telegram: НЕ отправилось")
+    return 0 if ok else 1
+
+
+def cmd_selftest():
+    # <4> — уровень warning; строка уйдёт в журнал ядра так же, как настоящая ошибка, и служба её подхватит.
+    try:
+        with open(KMSG, "w", encoding="utf-8") as f:
+            f.write(f"<4>{SELFTEST_TEXT}\n")
+    except OSError as e:
+        log(f"не удалось записать в {KMSG} ({type(e).__name__}) — нужен root")
+        return 1
+    log("проверочная строка записана в журнал ядра; сообщение придёт в Telegram в течение ~5 секунд")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "watch":
+        return cmd_watch()
+    if cmd == "scan":
+        return cmd_scan(argv[2:])
+    if cmd == "test":
+        return cmd_test()
+    if cmd == "selftest":
+        return cmd_selftest()
+    if cmd == "version":
+        print(f"{NAME} {VERSION}")
+        return 0
+    with open(__file__, encoding="utf-8") as f:
+        print("".join(ln[2:] if ln.startswith("# ") else "\n" for ln in f.readlines()[1:14]), end="")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
