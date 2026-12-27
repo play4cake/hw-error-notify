@@ -40,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 NAME = "hw-error-notify"
 
 # Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
@@ -291,7 +291,43 @@ def load_notify_env(path=None, check_owner=True):
             "host": env.get("HOST_LABEL", "") or socket.gethostname().split(".")[0], "api": api or TG_API}
 
 
+# --- визор telegram-visord-notify (1.1.0, 2026-12-28: решение пользователя — все алерты через один визор) ---------
+# Если на машине стоит клиент визора (файл TV_URL / TV_TOKEN / TV_FALLBACK_AFTER), сообщения идут в визор по HTTP:
+# его очередь, бот хоста, подпись «hw-error-notify · хост». Клиент tv-send служба не вызывает: она работает под
+# DynamicUser, а файл клиента — root 600. systemd отдаёт службе копию файла (LoadCredential=visord.env); файла нет —
+# SetCredential=visord.env: подставляет пустое значение, и всё идёт напрямую, как раньше.
+VISOR_ENV = os.environ.get("HWERR_VISOR_ENV", "/etc/telegram-visord.env")
+VISOR_CRED = "visord.env"
+FOOTER_RE = re.compile(r"\n<i>🖥 [^\n]*</i>\Z")    # своя подпись — визор ставит свою
+
+
+def load_visor_env(path=None, check_owner=True):
+    """Настройки визора или None (визора нет — шлём напрямую). Пустой файл = визор не настроен."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if path is None and cred_dir:
+        path, check_owner = os.path.join(cred_dir, VISOR_CRED), False
+    path = path or VISOR_ENV
+    try:
+        st = os.stat(path)
+        if st.st_size == 0:
+            return None
+        if check_owner and (st.st_uid != 0 or st.st_mode & 0o077):
+            log(f"{path}: владелец не root или файл читают другие (нужно root, 600) — визор пропущен")
+            return None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            env = parse_env(f.read())
+    except OSError:
+        return None
+    url, token = env.get("TV_URL", "").rstrip("/"), env.get("TV_TOKEN", "")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?", url) or not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
+        log(f"{path}: TV_URL или TV_TOKEN не похожи на настройки визора — визор пропущен, шлю напрямую")
+        return None
+    fb = env.get("TV_FALLBACK_AFTER", "0")
+    return {"url": url, "token": token, "fallback": int(fb) if fb.isdigit() else 0}
+
+
 SENT, RETRY, DROP = "sent", "retry", "drop"   # отправлено / повторить позже / Telegram отверг насовсем
+BAD = "bad"   # визор не принял сам запрос или ключ машины — повтор не поможет, шлём напрямую
 # 400, которые на деле про настройку бота, а не про текст сообщения (опечатка в TG_CHAT_ID / TG_THREAD_ID, группа
 # стала супергруппой, у бота нет прав) — такие сообщения ждут в очереди, а не пропускаются (1.0.2, проверка 12-27).
 BOT_PROBLEM = re.compile(r"chat not found|thread not found|upgraded to a supergroup|bot was (?:kicked|blocked)"
@@ -356,6 +392,48 @@ def tg_send(cfg, text, loud, attempts=3):
         if attempt + 1 < attempts:
             time.sleep(wait)
     return RETRY
+
+
+def visor_post(v, text, loud, ts=None):
+    """Сообщение в визор: SENT (принято или склеено), BAD (запрос или ключ отвергнут), RETRY (визор недоступен)."""
+    body = {"service": NAME, "text": FOOTER_RE.sub("", text), "level": "crit" if loud else "info", "silent": not loud}
+    if ts:
+        body["ts"] = ts   # визор сам добавит «⏳ задержано», если сообщение ждало дольше 5 минут
+    req = urllib.request.Request(v["url"] + "/v1/send", json.dumps(body, ensure_ascii=False).encode(),
+                                 {"Content-Type": "application/json", "Authorization": "Bearer " + v["token"]})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return SENT if 200 <= r.status < 300 else RETRY
+    except urllib.error.HTTPError as e:
+        code = e.code
+        e.close()
+        if code in (400, 401, 403, 413):
+            why = ": визор не знает ключ TV_TOKEN" if code in (401, 403) else ""
+            log(f"визор не принял сообщение (HTTP {code}{why}) — шлю напрямую")
+            return BAD
+        log(f"визор: HTTP {code} — сообщение подождёт в очереди")
+    except Exception as e:   # noqa: BLE001 — сеть, TLS, кривой ответ
+        log(f"визор недоступен ({type(e).__name__}) — сообщение подождёт в очереди")
+    return RETRY
+
+
+def deliver(cfg, text, loud, ts=None, attempts=3):
+    """Визор, если настроен. Напрямую ботом — если визора нет, он отверг запрос или сообщение ждёт дольше
+    TV_FALLBACK_AFTER (VPS — 10 мин; на ПК 0 — только ждать). ts — время события для задержанных из очереди."""
+    v = cfg.get("visor")
+    if v:
+        res = visor_post(v, text, loud, ts)
+        if res == SENT:
+            return SENT
+        if res == RETRY:
+            age = time.time() - ts if ts else 0.0
+            if not v["fallback"] or age < v["fallback"]:
+                return RETRY
+            text += f"\n<i>⚠️ мимо визора: недоступен {int(age // 60)} мин</i>"
+    if ts:
+        late = time.strftime("%d.%m %H:%M", time.localtime(ts))
+        text += f"\n<i>⏳ задержано: сразу не ушло в Telegram (событие от {late})</i>"
+    return tg_send(cfg, text, loud, attempts)
 
 
 # --- журнал -----------------------------------------------------------------------------------------------------
@@ -479,9 +557,7 @@ class Watcher:
         self.queue_try = time.monotonic()
         while self.queue:
             m = self.queue[0]
-            late = time.strftime("%d.%m %H:%M", time.localtime(m.get("ts", time.time())))
-            text = m["text"] + f"\n<i>⏳ задержано: сразу не ушло в Telegram (событие от {late})</i>"
-            res = tg_send(self.cfg, text, bool(m.get("loud")), attempts=1)
+            res = deliver(self.cfg, m["text"], bool(m.get("loud")), ts=m.get("ts") or time.time(), attempts=1)
             if res == RETRY:
                 log(f"очередь: Telegram всё ещё недоступен (причина — строкой выше), ждут {len(self.queue)}")
                 break
@@ -564,7 +640,7 @@ class Watcher:
             log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram не настроен")
             return
         # очередь не пуста — связи нет: не ждём 3 попытки, встаём в очередь за остальными
-        res = RETRY if self.queue else tg_send(self.cfg, text, loud)
+        res = RETRY if self.queue else deliver(self.cfg, text, loud)
         if res == RETRY:
             self.queue = (self.queue + [{"text": text, "loud": loud, "ts": time.time()}])[-QUEUE_MAX:]
             self.queue_try = time.monotonic()
@@ -590,8 +666,16 @@ def journal_cmd(cursor):
     return cmd + (["--after-cursor", cursor] if cursor else ["-n", "0"])
 
 
+def with_visor(cfg):
+    """Файл бота нужен и с визором: из него подпись хоста и запасной путь напрямую."""
+    if cfg:
+        cfg["visor"] = load_visor_env()
+        log(f"визор: {cfg['visor']['url']}" if cfg["visor"] else "визор не настроен — Telegram напрямую")
+    return cfg
+
+
 def cmd_watch():
-    cfg = load_notify_env()
+    cfg = with_visor(load_notify_env())
     w = Watcher(cfg)
     cursor = w.load_cursor()
     if w.queue:
@@ -665,12 +749,12 @@ def cmd_scan(args):
 
 
 def cmd_test():
-    cfg = load_notify_env()
+    cfg = with_visor(load_notify_env())
     if not cfg:
         return 1
-    text = (f"✅ <b>Проверка {NAME}</b>\nБот и чат настроены: сюда придут аппаратные ошибки из журнала ядра "
+    text = (f"✅ <b>Проверка {NAME} {VERSION}</b>\nБот и чат настроены: сюда придут аппаратные ошибки из журнала ядра "
             f"(MCE, EDAC, PCIe AER, APEI).\n<i>🖥 {html.escape(cfg['host'])} · {NAME} {VERSION}</i>")
-    ok = tg_send(cfg, text, False) == SENT
+    ok = deliver(cfg, text, False) == SENT
     log("Telegram: отправлено" if ok else "Telegram: НЕ отправилось")
     return 0 if ok else 1
 

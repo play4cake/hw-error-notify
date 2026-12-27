@@ -17,6 +17,10 @@ DynamicUser=yes
 SupplementaryGroups=systemd-journal
 StateDirectory=hw-error-notify
 LoadCredential=notify.env:/etc/container-notify.env
+# 1.1.0: клиент визора telegram-visord-notify (если стоит). Файла нет — systemd подставит пустое значение
+# из SetCredential, и служба шлёт напрямую, как раньше.
+LoadCredential=visord.env:/etc/telegram-visord.env
+SetCredential=visord.env:
 Nice=10
 MemoryMax=128M
 # Ужесточение: нужен только журнал (чтение) и HTTPS до Telegram.

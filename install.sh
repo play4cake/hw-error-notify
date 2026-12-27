@@ -34,7 +34,16 @@ install)
   [ "$(stat -c %u "$ENV_FILE")" = 0 ] || die "$ENV_FILE должен принадлежать root"
   (( 8#$(stat -c %a "$ENV_FILE") & 8#022 )) && die "$ENV_FILE могут менять группа или другие — нужно chmod 600"
   install -m 755 "$HERE/hw-error-notify" "$BIN"
-  install -m 644 "$HERE/hw-error-notify.service" "$UNIT"
+  # 1.1.0 (2026-12-28): ключ клиента визора telegram-visord-notify отдаётся службе, если он есть. Пустое значение
+  # SetCredential= как запасное при отсутствии файла проверено на systemd 257 и 259; на более старых (< 250)
+  # строки визора не ставим — там служба без файла визора могла бы не запуститься.
+  if [ "${sdv:-0}" -ge 250 ]; then
+    install -m 644 "$HERE/hw-error-notify.service" "$UNIT"
+  else
+    grep -v 'visord.env' "$HERE/hw-error-notify.service" > "$UNIT"; chmod 644 "$UNIT"
+    echo "systemd ${sdv}: без визора telegram-visord-notify (нужен systemd 250+), Telegram — напрямую"
+  fi
+  [ -s /etc/telegram-visord.env ] && echo "визор: есть /etc/telegram-visord.env — сообщения пойдут через него"
   systemctl daemon-reload
   systemctl enable hw-error-notify.service
   started=$(date '+%Y-%m-%d %H:%M:%S')

@@ -29,6 +29,8 @@ def load():
     return mod
 
 
+# 1.1.0: настоящий файл клиента визора на машине с тестами не читаем (иначе тест мог бы слать в живой визор)
+os.environ["HWERR_VISOR_ENV"] = "/nonexistent/telegram-visord.env"
 H = load()
 
 # Запись с AMD Zen 3, ядро 7.0 (2026-12-27): ложный MCE из пустого банка на CPU1 (значение STATUS — выдуманное,
@@ -341,6 +343,133 @@ CFG = {"token": "1:a", "chat": "-1", "thread": "", "host": "pc"}
 
 def tg_reply(code, desc="", **params):
     return code, json.dumps({"ok": False, "error_code": code, "description": desc, "parameters": params}).encode()
+
+
+class VisorStub:
+    """Заглушка визора: POST /v1/send (JSON, Bearer), отвечает кодом code; запоминает (заголовок, тело)."""
+
+    def __init__(self, code=202):
+        self.code, self.got = code, []
+        stub = self
+
+        class Hd(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                stub.got.append((self.headers.get("Authorization"), json.loads(self.rfile.read(n))))
+                self.send_response(stub.code)
+                self.end_headers()
+                self.wfile.write(b'{"id":"x"}')
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hd)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class TestVisor(Base):
+    """1.1.0: отправка через визор telegram-visord-notify и запасной путь напрямую."""
+
+    def cfg(self, url, fallback=600):
+        return {"token": "1:a", "chat": "-1", "thread": "", "host": "pc",
+                "visor": {"url": url, "token": "k" * 20, "fallback": fallback}}
+
+    def test_sent_via_visor_without_own_footer(self):
+        tg, vs = Stub(), VisorStub(202)
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = tg.url, 0, self.tmpdir()
+            w = H.Watcher(self.cfg(vs.url))
+            for cur, ts, msg in entries(GHES, t0=time.time()):
+                w.feed(cur, ts, msg)
+            w.flush()
+            self.assertEqual(tg.tried, [])                    # напрямую не слали
+            auth, body = vs.got[0]
+            self.assertEqual(auth, "Bearer " + "k" * 20)
+            self.assertEqual((body["service"], body["level"], body["silent"]), ("hw-error-notify", "crit", False))
+            self.assertNotIn("🖥", body["text"])               # подпись ставит визор
+            self.assertEqual(w.queue, [])
+        finally:
+            tg.close()
+            vs.close()
+
+    def test_rejected_key_goes_direct(self):
+        tg, vs = Stub(), VisorStub(401)
+        try:
+            H.TG_API, H.TG_RETRY_S = tg.url, 0
+            self.assertEqual(H.deliver(self.cfg(vs.url), "x\n<i>🖥 pc · hw-error-notify</i>", False), H.SENT)
+            self.assertEqual(len(vs.got), 1)
+            self.assertIn("🖥 pc", tg.got[0][1]["text"])        # напрямую — со своей подписью
+        finally:
+            tg.close()
+            vs.close()
+
+    def test_visor_down_waits_then_direct(self):
+        tg = Stub()
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = tg.url, 0, self.tmpdir()
+            dead = "http://127.0.0.1:9"                       # порт discard — соединение отвергнуто
+            w = H.Watcher(self.cfg(dead))
+            for cur, ts, msg in entries(GHES, t0=time.time()):
+                w.feed(cur, ts, msg)
+            w.flush()
+            self.assertEqual(len(w.queue), 1)                 # визор недоступен — ждёт в своей очереди
+            w.retry_queue(force=True)
+            self.assertEqual((len(w.queue), tg.tried), (1, []))   # 10 минут ещё не прошло
+            w.queue[0]["ts"] -= 601
+            w.retry_queue(force=True)
+            self.assertEqual(w.queue, [])
+            text = tg.got[0][1]["text"]
+            self.assertIn("мимо визора", text)
+            self.assertIn("задержано", text)
+        finally:
+            tg.close()
+
+    def test_pc_only_waits(self):
+        tg = Stub()
+        try:
+            H.TG_API, H.TG_RETRY_S = tg.url, 0
+            res = H.deliver(self.cfg("http://127.0.0.1:9", fallback=0), "x", True, ts=time.time() - 86000)
+            self.assertEqual((res, tg.tried), (H.RETRY, []))
+        finally:
+            tg.close()
+
+    def test_queue_via_visor_passes_ts(self):
+        vs = VisorStub(202)
+        try:
+            H.STATE_DIR = self.tmpdir()
+            w = H.Watcher(self.cfg(vs.url))
+            w.queue = [{"text": "old\n<i>🖥 pc · hw-error-notify</i>", "loud": False, "ts": 1000.0}]
+            w.retry_queue(force=True)
+            body = vs.got[0][1]
+            self.assertEqual((body["ts"], body["text"]), (1000.0, "old"))   # «задержано» допишет визор
+            self.assertEqual(w.queue, [])
+        finally:
+            vs.close()
+
+    def test_load_visor_env(self):
+        d = self.tmpdir()
+        p = os.path.join(d, "v.env")
+        open(p, "w").close()
+        self.assertIsNone(H.load_visor_env(p, check_owner=False))          # пустой (SetCredential) — нет визора
+        with open(p, "w") as f:
+            f.write("TV_URL=https://alerts.example.org\nTV_TOKEN=" + "a" * 43 + "\nTV_FALLBACK_AFTER=0\n")
+        self.assertEqual(H.load_visor_env(p, check_owner=False)["fallback"], 0)
+        with open(p, "w") as f:
+            f.write("TV_URL=ftp://x\nTV_TOKEN=" + "a" * 43 + "\n")
+        self.assertIsNone(H.load_visor_env(p, check_owner=False))
+        self.assertIsNone(H.load_visor_env(os.path.join(d, "нет")))
+        os.environ["CREDENTIALS_DIRECTORY"] = d
+        try:
+            with open(os.path.join(d, "visord.env"), "w") as f:
+                f.write("TV_URL=http://gateway.example:9890\nTV_TOKEN=" + "b" * 43 + "\nTV_FALLBACK_AFTER=600\n")
+            self.assertEqual(H.load_visor_env()["fallback"], 600)
+        finally:
+            del os.environ["CREDENTIALS_DIRECTORY"]
 
 
 class TestHardening(Base):
