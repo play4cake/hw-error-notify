@@ -46,9 +46,10 @@ checks it). Tested on Ubuntu 26.04; CI runs the tests on Python 3.8 and on the r
   The first start begins at "now". To look at the past: `hw-error-notify scan --since -30d`.
 - **No connection to Telegram** (a network outage, a blocked API) → the message waits in a queue (up to 30, retried
   every 5 minutes, survives restarts) and is sent later marked "⏳ delayed". A message the Bot API rejects as such
-  (400 or 413: bad or too long text) is logged and dropped, so it can't block the queue. On 401, 403 or 404 (a revoked
-  or mistyped token, the bot removed from the chat) the message stays queued until the bot is fixed. On 429 the
-  service waits `retry_after`.
+  (400 or 413: bad or too long text) is logged and dropped, so it can't block the queue. On 401, 403, 404 or a 400
+  that points at the bot setup ("chat not found", "thread not found", the group upgraded to a supergroup), meaning a
+  revoked or mistyped token or chat or a bot removed from the chat, the message stays queued until the bot is fixed.
+  On 429 the service waits `retry_after`.
 - **A broken cursor** (for example cut by a power loss) makes journalctl fail at once; the service then forgets the
   cursor and continues from "now" instead of restarting forever.
 
@@ -121,7 +122,7 @@ sudo ./install.sh status | log
 python3 -X dev -m unittest discover -s tests -v
 ```
 
-35 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
+36 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
 Telegram is a local HTTP stub. They check: matching, boot noise and forged lines (process and file names); grouping
 by gaps, PCIe AER continuation lines (old and new wording) and error storms; severity and the false Zen 3 record;
 HTML escaping and the Telegram length limit; the bot file (not executed, owner and mode, token and chat format,
@@ -185,8 +186,9 @@ Python 3.8+ (только стандартная библиотека), systemd 
 - **Нет связи с Telegram** (сбой сети, заблокированный API) — сообщение ждёт в очереди (до 30 шт., повтор раз
   в 5 минут, переживает перезапуск) и уходит позже с пометкой «⏳ задержано». Сообщение, которое Bot API отверг само
   по себе (400 или 413: кривой или слишком длинный текст), пишется в журнал и пропускается — очередь оно не держит.
-  При 401, 403, 404 (токен отозван или с опечаткой, бота убрали из чата) сообщение ждёт в очереди, пока бота не
-  починят. На 429 служба ждёт `retry_after`.
+  При 401, 403, 404 и 400 про настройку бота («chat not found», «thread not found», группа стала супергруппой) — то есть
+  токен или чат с опечаткой, бота убрали из чата — сообщение ждёт в очереди, пока бота не починят. На 429 служба ждёт
+  `retry_after`.
 - **Битый курсор** (например, оборванный при отключении питания) — journalctl сразу падает; служба забывает курсор и
   продолжает с текущего момента, а не перезапускается бесконечно.
 
@@ -221,7 +223,7 @@ sudo ./install.sh uninstall              # откат (курсор и очер�
 
 ## ✅ Тесты
 
-`python3 -X dev -m unittest discover -s tests -v` — 35 тестов без root; настоящие журнал, `/dev/kmsg` и Telegram не
+`python3 -X dev -m unittest discover -s tests -v` — 36 тестов без root; настоящие журнал, `/dev/kmsg` и Telegram не
 трогаются (поддельный journalctl и локальная заглушка Telegram). CI гоняет их на Python 3.8 и текущем Python, плюс
 ShellCheck.
 

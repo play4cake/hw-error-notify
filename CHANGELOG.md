@@ -2,10 +2,12 @@
 
 ## 1.0.2 — 2026-12-27
 
-- Telegram answers 401, 403 and 404 (a revoked or mistyped token, the bot removed from the chat) no longer empty the
-  queue: the message waits until the bot is fixed (one try instead of three, a line in the log). Only 400 and 413,
-  which reject the message itself, drop it.
-- 35 tests.
+- Telegram answers 401, 403, 404 and a 400 about the bot setup ("chat not found", "thread not found", the group
+  upgraded to a supergroup) no longer empty the queue: the message waits until the bot is fixed (one try instead of
+  three, a line in the log). Only other 400s and 413, which reject the message itself, drop it.
+- Anything that looks like a bot token in Telegram's error description is masked in the log; queue log lines no longer
+  blame the connection when the cause is the bot.
+- 36 tests.
 
 ## 1.0.1 — 2026-12-27
 

@@ -426,20 +426,30 @@ class TestHardening(Base):
             stub.close()
 
     def test_broken_bot_keeps_queue(self):
-        # 401/403/404 — бот сломан (токен, чат): сообщение ждёт, очередь не стирается; одна попытка, а не три
-        stub = Stub(replies=[tg_reply(401, "Unauthorized"), tg_reply(403, "Forbidden: bot was kicked")])
+        # бот сломан (401/403/404, 400 «chat not found»): сообщение ждёт, очередь не стирается; одна попытка
+        stub = Stub(replies=[tg_reply(401, "Unauthorized"), tg_reply(404, "Not Found"),
+                             tg_reply(400, "Bad Request: chat not found"),
+                             tg_reply(400, "Bad Request: message thread not found")])
         try:
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher(CFG)
-            w.send(next(H.iter_groups(entries(GHES))))
-            self.assertEqual((len(w.queue), len(stub.tried)), (1, 1))
-            w.retry_queue(force=True)                            # 403 — всё ещё сломан
-            self.assertEqual(len(w.queue), 1)
+            w.queue = [{"text": f"старое {i}", "loud": False, "ts": time.time()} for i in range(2)]
+            w.send(next(H.iter_groups(entries(GHES))))          # очередь не пуста — встаёт третьим без попытки
+            self.assertEqual((len(w.queue), len(stub.tried)), (3, 0))
+            for k in range(1, 5):                                # 401, 404, chat not found, thread not found
+                w.retry_queue(force=True)
+                self.assertEqual((len(w.queue), len(stub.tried)), (3, k))
+            self.assertEqual(len(H.Watcher(CFG).queue), 3)     # и на диске тоже
             w.retry_queue(force=True)                            # починили
             self.assertEqual(w.queue, [])
-            self.assertEqual(stub.got[0][1]["disable_notification"], "false")   # громкое осталось громким
+            self.assertEqual([f["disable_notification"] for _, f in stub.got], ["true", "true", "false"])
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.SENT)
         finally:
             stub.close()
+
+    def test_token_masked_in_log_description(self):
+        self.assertEqual(H._desc({"description": "Not Found: /bot123456:AAEabcdefghijklmnopqrstuvwxyz/x"}),
+                         "Not Found: bot<токен>")
 
     def test_retry_after_and_bad_replies(self):
         stub = Stub(replies=[tg_reply(429, "Too Many Requests", retry_after=1)])
