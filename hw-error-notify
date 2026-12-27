@@ -40,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 NAME = "hw-error-notify"
 
 # Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
@@ -318,6 +318,8 @@ def load_visor_env(path=None, check_owner=True):
             env = parse_env(f.read())
     except OSError:
         return None
+    if not env.get("TV_URL") and not env.get("TV_TOKEN"):
+        return None   # 1.1.1: только комментарий «#» (запасное SetCredential) — визор не настроен, молча напрямую
     url, token = env.get("TV_URL", "").rstrip("/"), env.get("TV_TOKEN", "")
     if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?", url) or not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
         log(f"{path}: TV_URL или TV_TOKEN не похожи на настройки визора — визор пропущен, шлю напрямую")

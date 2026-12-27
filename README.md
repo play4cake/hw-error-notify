@@ -97,7 +97,7 @@ TV_FALLBACK_AFTER=600               # gateway down longer than this (s): send st
 ```
 
 The gateway adds its own footer. If it rejects the request or the key, the message goes straight to Telegram. Without
-the file nothing changes (systemd 250+ for the empty fallback credential; older systemd: `install.sh` leaves it out).
+the file nothing changes (systemd 250+ for the fallback credential `SetCredential=visord.env:#`; older systemd: `install.sh` leaves it out).
 
 ## 📁 Files
 

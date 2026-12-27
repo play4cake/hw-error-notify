@@ -17,10 +17,12 @@ DynamicUser=yes
 SupplementaryGroups=systemd-journal
 StateDirectory=hw-error-notify
 LoadCredential=notify.env:/etc/container-notify.env
-# 1.1.0: клиент визора telegram-visord-notify (если стоит). Файла нет — systemd подставит пустое значение
+# 1.1.0: клиент визора telegram-visord-notify (если стоит). Файла нет — systemd подставит запасное значение
 # из SetCredential, и служба шлёт напрямую, как раньше.
+# 1.1.1 (2026-12-28): запасное значение — «#», а не пустое: пустое `SetCredential=visord.env:` systemd 255/257
+# в файле юнита отбрасывает («Invalid syntax»), и без файла визора служба не запустилась бы.
 LoadCredential=visord.env:/etc/telegram-visord.env
-SetCredential=visord.env:
+SetCredential=visord.env:#
 Nice=10
 MemoryMax=128M
 # Ужесточение: нужен только журнал (чтение) и HTTPS до Telegram.

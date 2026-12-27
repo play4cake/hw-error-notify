@@ -457,6 +457,9 @@ class TestVisor(Base):
         open(p, "w").close()
         self.assertIsNone(H.load_visor_env(p, check_owner=False))          # пустой (SetCredential) — нет визора
         with open(p, "w") as f:
+            f.write("#")                                                    # 1.1.1: запасное SetCredential=visord.env:#
+        self.assertIsNone(H.load_visor_env(p, check_owner=False))
+        with open(p, "w") as f:
             f.write("TV_URL=https://alerts.example.org\nTV_TOKEN=" + "a" * 43 + "\nTV_FALLBACK_AFTER=0\n")
         self.assertEqual(H.load_visor_env(p, check_owner=False)["fallback"], 0)
         with open(p, "w") as f:
