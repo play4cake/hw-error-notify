@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 — 2026-12-28
+
+- Optional alert gateway. If `/etc/telegram-visord.env` exists (`TV_URL`, `TV_TOKEN`, `TV_FALLBACK_AFTER`), messages
+  are POSTed as JSON to `${TV_URL}/v1/send` with `Authorization: Bearer ${TV_TOKEN}`; the gateway queues them, picks
+  the bot and adds the footer. Loud messages go as `crit`, quiet ones as `info`.
+- Gateway rejects the request or the key (400/401/403/413): the message goes straight to Telegram. Gateway down: the
+  message waits in the local queue; after `TV_FALLBACK_AFTER` seconds it goes straight to Telegram with a note
+  (`0` = only wait).
+- The service gets the file from systemd (`LoadCredential=visord.env`); without the file `SetCredential=visord.env:`
+  gives an empty value and nothing changes. `install.sh` adds these lines only on systemd 250 or newer.
+- 42 tests.
+
 ## 1.0.2 — 2026-12-27
 
 - Telegram answers 401, 403, 404 and a 400 about the bot setup ("chat not found", "thread not found", the group

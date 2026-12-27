@@ -87,6 +87,18 @@ HOST_LABEL=my-pc            # machine name in the message (default: hostname)
 The file is **parsed as text, never sourced**; a trailing `# comment` is not part of the value. The service gets it
 through systemd `LoadCredential`. If you use `TG_API_URL`, the relay sees the bot token: use only one you trust.
 
+**Optional alert gateway (1.1.0).** If `/etc/telegram-visord.env` (root, `600`) exists, messages go to your own
+alert gateway instead of Telegram:
+
+```bash
+TV_URL=https://alerts.example.org   # POST ${TV_URL}/v1/send, JSON: service, text, level, silent, ts
+TV_TOKEN=...                        # sent as Authorization: Bearer
+TV_FALLBACK_AFTER=600               # gateway down longer than this (s): send straight to Telegram; 0 = only wait
+```
+
+The gateway adds its own footer. If it rejects the request or the key, the message goes straight to Telegram. Without
+the file nothing changes (systemd 250+ for the empty fallback credential; older systemd: `install.sh` leaves it out).
+
 ## 📁 Files
 
 | File | What |
@@ -122,7 +134,7 @@ sudo ./install.sh status | log
 python3 -X dev -m unittest discover -s tests -v
 ```
 
-36 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
+42 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
 Telegram is a local HTTP stub. They check: matching, boot noise and forged lines (process and file names); grouping
 by gaps, PCIe AER continuation lines (old and new wording) and error storms; severity and the false Zen 3 record;
 HTML escaping and the Telegram length limit; the bot file (not executed, owner and mode, token and chat format,
@@ -209,6 +221,11 @@ Python 3.8+ (только стандартная библиотека), systemd 
 **разбирается как текст и не выполняется** (комментарий `# …` в конце строки — не часть значения), служба получает
 его через `LoadCredential` systemd.
 
+**Свой шлюз алертов (1.1.0, по желанию).** Есть `/etc/telegram-visord.env` (root, `600`: `TV_URL`, `TV_TOKEN`,
+`TV_FALLBACK_AFTER`) — сообщения идут POST `${TV_URL}/v1/send` (JSON, `Authorization: Bearer`), подпись ставит шлюз.
+Шлюз отверг запрос или ключ — напрямую в Telegram; недоступен — ждёт в очереди, через `TV_FALLBACK_AFTER` секунд
+напрямую (`0` — только ждать). Нет файла — всё как раньше (нужен systemd 250+, на старом install.sh эти строки не ставит).
+
 ## 🚀 Установка и команды
 
 ```bash
@@ -223,7 +240,7 @@ sudo ./install.sh uninstall              # откат (курсор и очер�
 
 ## ✅ Тесты
 
-`python3 -X dev -m unittest discover -s tests -v` — 36 тестов без root; настоящие журнал, `/dev/kmsg` и Telegram не
+`python3 -X dev -m unittest discover -s tests -v` — 42 теста без root; настоящие журнал, `/dev/kmsg` и Telegram не
 трогаются (поддельный journalctl и локальная заглушка Telegram). CI гоняет их на Python 3.8 и текущем Python, плюс
 ShellCheck.
 
