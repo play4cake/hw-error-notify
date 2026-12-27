@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 — 2026-12-28
+
+- Fix: the fallback for machines without the gateway file is now `SetCredential=visord.env:#` instead of an empty
+  `SetCredential=visord.env:`. systemd 255 and 257 drop the empty value in a unit file ("Invalid syntax, ignoring"),
+  so without `/etc/telegram-visord.env` the 1.1.0 service would not start. The empty value only works through
+  `systemd-run -p`, which is how 1.1.0 was checked.
+- A gateway file with only a comment (`#`) means "no gateway": messages go straight to Telegram, no warning in the log.
+- Checked with a real unit on systemd 259 (without the file the service gets `#` and starts, with the file it gets the
+  file); `systemd-analyze verify` is clean on 255, 257 and 259. 42 tests.
+
 ## 1.1.0 — 2026-12-28
 
 - Optional alert gateway. If `/etc/telegram-visord.env` exists (`TV_URL`, `TV_TOKEN`, `TV_FALLBACK_AFTER`), messages
@@ -9,7 +19,7 @@
   message waits in the local queue; after `TV_FALLBACK_AFTER` seconds it goes straight to Telegram with a note
   (`0` = only wait).
 - The service gets the file from systemd (`LoadCredential=visord.env`); without the file `SetCredential=visord.env:`
-  gives an empty value and nothing changes. `install.sh` adds these lines only on systemd 250 or newer.
+  gives an empty value and nothing changes (does not work in a unit file, fixed in 1.1.1). `install.sh` adds these lines only on systemd 250 or newer.
 - 42 tests.
 
 ## 1.0.2 — 2026-12-27
