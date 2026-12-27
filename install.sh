@@ -25,6 +25,10 @@ install)
   for c in python3 journalctl systemctl; do command -v "$c" >/dev/null || die "нет программы $c"; done
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "нужен python3 3.8 или новее"
   getent group systemd-journal >/dev/null || die "нет группы systemd-journal — служба не сможет читать журнал"
+  # 2026-12-27: LoadCredential= есть только с systemd 247; в старом (Ubuntu 20.04, EL8) служба молча осталась бы
+  # без файла бота.
+  sdv=$(systemctl --version | awk 'NR==1 {print $2}'); sdv=${sdv%%[!0-9]*}
+  [ "${sdv:-0}" -ge 247 ] || die "нужен systemd 247 или новее (LoadCredential), здесь ${sdv:-?}"
   # Без файла бота systemd не запустит службу (LoadCredential) — проверяем заранее.
   [ -f "$ENV_FILE" ] || die "нет $ENV_FILE (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL; 600 root) — сначала положите файл бота"
   [ "$(stat -c %u "$ENV_FILE")" = 0 ] || die "$ENV_FILE должен принадлежать root"
@@ -33,9 +37,14 @@ install)
   install -m 644 "$HERE/hw-error-notify.service" "$UNIT"
   systemctl daemon-reload
   systemctl enable hw-error-notify.service
+  started=$(date '+%Y-%m-%d %H:%M:%S')
   systemctl restart hw-error-notify.service
   sleep 2
   systemctl is-active --quiet hw-error-notify.service || { journalctl -u hw-error-notify -n 20 --no-pager; die "служба не запустилась"; }
+  if grep -q 'Telegram НЕ настроен' <<<"$(journalctl -u hw-error-notify --since "$started" -q --no-pager -o cat)"; then
+    journalctl -u hw-error-notify --since "$started" -q --no-pager -o cat | tail -5
+    die "служба работает, но не видит бота в $ENV_FILE — проверьте TG_BOT_TOKEN и TG_CHAT_ID"
+  fi
   echo "установлено: $BIN, $UNIT; служба работает ($("$BIN" version))"
   ;;
 test) "$BIN" test ;;

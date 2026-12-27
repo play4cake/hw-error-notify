@@ -22,3 +22,15 @@ jobs:
         run: python3 -m py_compile hw-error-notify tests/test_hw_error_notify.py
       - name: Tests (fake journalctl and Telegram stub; the real journal, /dev/kmsg and Telegram are not touched)
         run: python3 -X dev -m unittest discover -s tests -v
+
+  test-py38:
+    # the oldest supported Python (README: 3.8+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: python:3.8-slim@sha256:1d52838af602b4b5a831beb13a0e4d073280665ea7be7f69ce2382f29c5a613f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests on Python 3.8
+        run: python3 -X dev -m unittest discover -s tests -v

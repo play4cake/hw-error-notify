@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.1 — 2026-12-27
+
+Fixes from an independent review before publishing:
+- A message the Bot API rejects for good (4xx) is logged and dropped instead of blocking the queue forever; on 429
+  the service waits `retry_after`. The event text is capped at about 3000 characters (25 long EDAC lines exceeded
+  Telegram's 4096 limit).
+- PCIe AER messages of current kernels ("Correctable error message received") are detected and treated as corrected.
+- An error storm is cut into events of at most 200 lines or 30 seconds (before, the event never closed and memory
+  grew).
+- The rate limit is per category and severity, so an uncorrected error no longer waits behind corrected ones;
+  held-back events are kept on disk.
+- The bot file: a trailing `# comment` is no longer part of the value (`TG_API_URL`, `TG_THREAD_ID`, `HOST_LABEL`).
+- Any network error or broken relay reply (`http.client.*`) no longer crashes the service.
+- A broken journal cursor is forgotten instead of causing an endless restart loop; the cursor and queue are written
+  with fsync.
+- Stopping the service no longer marks it failed.
+- Kernel lines must start with a subsystem prefix; lines with process or file names are ignored, so alerts can't be
+  faked by a local user.
+- `install.sh` checks systemd ≥ 247 and that the service sees the bot; `selftest` opens `/dev/kmsg` without create or
+  truncate and refuses with `kernel.printk_devkmsg=off`.
+- 34 tests; CI runs them on Python 3.8 and the current Python.
+
 ## 1.0.0 — 2026-12-27
 
 - First release: a systemd service that watches the kernel log (MCE, EDAC, PCIe AER, APEI/GHES/BERT, Memory failure,

@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,11 +31,12 @@ def load():
 
 H = load()
 
-# Настоящая запись с Ryzen 7 5800X3D, ядро 7.0.0-56 (2026-12-27): ложный MCE из пустого банка на CPU1.
+# Запись с AMD Zen 3, ядро 7.0 (2026-12-27): ложный MCE из пустого банка на CPU1 (значение STATUS — выдуманное,
+# в настоящей записи там был адрес из памяти ядра).
 AMD_BOGUS = [
     "mce: [Hardware Error]: Machine check events logged",
     "[Hardware Error]: System Fatal error.",
-    "[Hardware Error]: CPU:1 (19:21:2) MC25_STATUS[Over|UE|MiscV|AddrV|PCC|SyndV|-|Poison|Scrub]: 0xffff8d0cad889a00",
+    "[Hardware Error]: CPU:1 (19:21:2) MC25_STATUS[Over|UE|MiscV|AddrV|PCC|SyndV|-|Poison|Scrub]: 0xffff888812345600",
     "[Hardware Error]: Error Addr: 0x0000000000000000",
     "[Hardware Error]: IPID: 0x0000000000000000, Syndrome: 0x0000000000000000",
     "",
@@ -73,11 +75,25 @@ BOOT_NOISE = [
 ]
 
 
+class Base(unittest.TestCase):
+    """Временные папки удаляются после теста; TG_API, TG_RETRY_S, STATE_DIR модуля восстанавливаются."""
+
+    def setUp(self):
+        saved = (H.TG_API, H.TG_RETRY_S, H.STATE_DIR)
+        self.addCleanup(lambda: setattr(H, "TG_API", saved[0]) or setattr(H, "TG_RETRY_S", saved[1])
+                        or setattr(H, "STATE_DIR", saved[2]))
+
+    def tmpdir(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+
 def entries(lines, t0=1000.0, step=0.01, cur0=0):
     return [(f"c{cur0 + i}", t0 + i * step, ln) for i, ln in enumerate(lines)]
 
 
-class TestParse(unittest.TestCase):
+class TestParse(Base):
     def test_noise_ignored(self):
         for ln in BOOT_NOISE:
             self.assertFalse(H.is_match(ln), ln)
@@ -115,7 +131,7 @@ class TestParse(unittest.TestCase):
         self.assertIsNone(H.entry_fields("не json"))
 
 
-class TestGroups(unittest.TestCase):
+class TestGroups(Base):
     def test_bursts_split_by_gap(self):
         e = entries(BOOT_NOISE[:2]) + entries(AMD_BOGUS, t0=2000) + entries(["шум"], t0=2001) + \
             entries(AER, t0=2010) + entries(GHES, t0=2100)
@@ -128,7 +144,7 @@ class TestGroups(unittest.TestCase):
         self.assertEqual(list(H.iter_groups(entries(AER[1:]))), [])
 
 
-class TestMessage(unittest.TestCase):
+class TestMessage(Base):
     def test_bogus_quiet_with_note(self):
         g = next(H.iter_groups(entries(AMD_BOGUS)))
         text, loud = H.build_message(g, "pc1")
@@ -154,9 +170,10 @@ class TestMessage(unittest.TestCase):
         self.assertLess(len(text), 4096)
 
 
-class TestEnv(unittest.TestCase):
+class TestEnv(Base):
     def setUp(self):
-        self.d = tempfile.mkdtemp()
+        super().setUp()
+        self.d = self.tmpdir()
         self.p = os.path.join(self.d, "bot.env")
 
     def write(self, text, mode=0o600):
@@ -200,22 +217,26 @@ class TestEnv(unittest.TestCase):
 class Stub:
     """Заглушка Telegram: принимает POST /bot<токен>/sendMessage, запоминает (путь, поля)."""
 
-    def __init__(self, fail_first=0):
-        self.got, self.fail = [], fail_first
+    def __init__(self, fail_first=0, replies=None):
+        # replies: [(код, тело)] на первые запросы (код None — не HTTP вообще); дальше 200
+        self.got, self.tried = [], []
+        self.replies = list(replies or []) or [(502, b"<html>bad gateway</html>")] * fail_first
         stub = self
 
         class Hd(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 fields = dict(urllib.parse.parse_qsl(self.rfile.read(n).decode()))
-                if stub.fail > 0:
-                    stub.fail -= 1
-                    self.send_response(502)
-                else:
+                stub.tried.append(fields)
+                code, body = stub.replies.pop(0) if stub.replies else (200, b'{"ok":true}')
+                if code is None:
+                    self.wfile.write(b"NOT HTTP AT ALL\r\n\r\n")
+                    return
+                if code == 200:
                     stub.got.append((self.path, fields))
-                    self.send_response(200)
+                self.send_response(code)
                 self.end_headers()
-                self.wfile.write(b'{"ok":true}')
+                self.wfile.write(body)
 
             def log_message(self, *a):
                 pass
@@ -229,13 +250,13 @@ class Stub:
         self.srv.server_close()
 
 
-class TestTelegram(unittest.TestCase):
+class TestTelegram(Base):
     def test_send_and_retry(self):
         stub = Stub(fail_first=1)
         try:
             H.TG_API, H.TG_RETRY_S = stub.url, 0
-            ok = H.tg_send({"token": "1:abc", "chat": "-5", "thread": "7", "host": "pc"}, "<b>t</b>", True)
-            self.assertTrue(ok)
+            res = H.tg_send({"token": "1:abc", "chat": "-5", "thread": "7", "host": "pc"}, "<b>t</b>", True)
+            self.assertEqual(res, H.SENT)
             path, f = stub.got[0]
             self.assertEqual(path, "/bot1:abc/sendMessage")
             self.assertEqual((f["chat_id"], f["message_thread_id"], f["disable_notification"], f["parse_mode"]),
@@ -246,7 +267,7 @@ class TestTelegram(unittest.TestCase):
     def test_rate_limit_and_summary(self):
         stub = Stub()
         try:
-            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, tempfile.mkdtemp()
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher({"token": "1:a", "chat": "-1", "thread": "", "host": "pc"})
             t = time.time()
             for k in range(3):                       # три события AER подряд
@@ -254,8 +275,8 @@ class TestTelegram(unittest.TestCase):
                     w.feed(cur, ts, msg)
                 w.flush()
             self.assertEqual(len(stub.got), 1)       # первое ушло, два отложены
-            self.assertEqual(w.suppressed["aer"][0], 2)
-            w.last_sent["aer"] -= H.RATE_S + 1      # прошло 10 минут
+            self.assertEqual(w.suppressed["aer:corrected"][0], 2)
+            w.last_sent["aer:corrected"] -= H.RATE_S + 1      # прошло 10 минут
             w.tick()
             self.assertEqual(len(stub.got), 2)
             self.assertIn("+ ещё 1 таких же", stub.got[1][1]["text"])
@@ -264,11 +285,11 @@ class TestTelegram(unittest.TestCase):
             stub.close()
 
 
-class TestQueue(unittest.TestCase):
+class TestQueue(Base):
     def test_queue_when_offline_then_delivered(self):
         stub = Stub(fail_first=3)                     # 3 отказа = одна неудачная отправка (3 попытки)
         try:
-            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, tempfile.mkdtemp()
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             cfg = {"token": "1:a", "chat": "-1", "thread": "", "host": "pc"}
             w = H.Watcher(cfg)
             for cur, ts, msg in entries(GHES, t0=time.time()):
@@ -288,7 +309,7 @@ class TestQueue(unittest.TestCase):
             stub.close()
 
     def test_api_url_from_env(self):
-        d = tempfile.mkdtemp()
+        d = self.tmpdir()
         p = os.path.join(d, "e")
         with open(p, "w") as f:
             f.write("TG_BOT_TOKEN=1:a\nTG_CHAT_ID=-1\nTG_API_URL=https://relay.example.org/tg/\n")
@@ -298,6 +319,144 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(H.load_notify_env(p, check_owner=False)["api"], H.TG_API)
 
 
+# --- 1.0.1: исправления после проверки перед публикацией (2026-12-27) ------------------------------------------
+AER_NEW = [   # формат нынешних ядер: «Correctable», а не «Corrected»
+    "pcieport 0000:00:01.2: AER: Correctable error message received from 0000:01:00.0",
+    "nvme 0000:01:00.0: PCIe Bus Error: severity=Correctable, type=Physical Layer, (Receiver ID)",
+    "nvme 0000:01:00.0:   device [1c5c:174a] error status/mask=00000001/0000e000",
+    "nvme 0000:01:00.0:    [ 0] RxErr                  (First)",
+]
+FORGED = [   # строки ядра с именем процесса или файла — их может подделать любой пользователь
+    "Memory failure:[4242]: segfault at 0 ip 0000000000401000 sp 00007ffc00000000 error 4 in a.out[401000+1000]",
+    "EDAC MC0: 1 CE[4242]: segfault at 0 ip 0000000000401000 sp 00007ffc00000000 error 4 in x[401000+1000]",
+    "EDAC MC0: 1 CE  (4242) used greatest stack depth: 10000 bytes left",
+    "x[4242]: segfault at 0 ip 0000000000401000 sp 00007ffc00000000 error 4 in [Hardware Error].so[401000+1000]",
+    "mce: x[4242]: segfault at 0 ip 0 sp 0 error 4 in Machine Check.so[401000+1000]",
+    "traps: NMI SERR[4242] general protection fault ip:401000 sp:7ffc00000000 error:0 in x[401000+1000]",
+    "Out of memory: Killed process 4242 (Memory failure:) total-vm:1000kB",
+]
+EDAC_LONG = "EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#0_DIMM#0 (" + "x" * 380 + ")"
+CFG = {"token": "1:a", "chat": "-1", "thread": "", "host": "pc"}
+
+
+def tg_reply(code, desc="", **params):
+    return code, json.dumps({"ok": False, "error_code": code, "description": desc, "parameters": params}).encode()
+
+
+class TestHardening(Base):
+    def test_new_aer_format(self):
+        self.assertTrue(H.is_match(AER_NEW[0]))
+        gs = list(H.iter_groups(entries(AER_NEW)))
+        self.assertEqual(len(gs), 1)
+        self.assertEqual(len(gs[0].lines), 4)
+        self.assertEqual(H.severity(gs[0].lines), "corrected")
+        self.assertFalse(H.build_message(gs[0], "pc")[1])   # исправленная — без звука
+        self.assertEqual(H.severity(["pcieport 0000:00:01.2: AER: Multiple Correctable error message received"]),
+                         "corrected")
+
+    def test_forged_lines_ignored(self):
+        for ln in FORGED:
+            self.assertFalse(H.is_match(ln), ln)
+
+    def test_storm_split(self):
+        gs = list(H.iter_groups(entries([EDAC_LONG] * 500, step=0.1)))
+        self.assertGreaterEqual(len(gs), 3)
+        self.assertTrue(all(len(g.lines) <= H.GROUP_MAX_LINES for g in gs))
+        self.assertTrue(all(g.last_ts - g.first_ts <= H.GROUP_MAX_S for g in gs))
+        self.assertEqual(sum(len(g.lines) for g in gs), 500)
+
+    def test_long_lines_fit_telegram(self):
+        g = next(H.iter_groups(entries([EDAC_LONG] * 25)))
+        text, _ = H.build_message(g, "pc", suppressed=3, since_ts=1000)
+        self.assertLess(len(text) + 100, 4096)   # + пометка «задержано» из очереди
+        self.assertIn("… и ещё", text)
+
+    def test_selftest_not_merged(self):
+        gs = list(H.iter_groups(entries(AMD_BOGUS) + entries([H.SELFTEST_TEXT], t0=1000.5)))
+        self.assertEqual([g.cat for g in gs], ["mce", "selftest"])
+
+    def test_fatal_not_hidden_by_corrected(self):
+        stub = Stub()
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
+            w = H.Watcher(CFG)
+            t = time.time()
+            for k, ln in enumerate(["EDAC MC0: 1 CE on mc#0csrow#1", "EDAC MC0: 1 UE on mc#0csrow#1"]):
+                w.feed(f"c{k}", t + k * 60, ln)
+                w.flush()
+            self.assertEqual(len(stub.got), 2)
+            self.assertEqual([f["disable_notification"] for _, f in stub.got], ["true", "false"])
+        finally:
+            stub.close()
+
+    def test_suppressed_survive_restart(self):
+        stub = Stub()
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
+            w = H.Watcher(CFG)
+            t = time.time()
+            for k in range(2):
+                for cur, ts, msg in entries(AER, t0=t + k * 10, cur0=k * 10):
+                    w.feed(cur, ts, msg)
+                w.flush()
+            self.assertEqual(len(stub.got), 1)
+            w2 = H.Watcher(CFG)                       # служба упала и перезапустилась
+            self.assertEqual(w2.suppressed["aer:corrected"][0], 1)
+            w2.tick()
+            self.assertEqual(len(stub.got), 2)
+            self.assertEqual(H.Watcher(CFG).suppressed, {})
+        finally:
+            stub.close()
+
+    def test_rejected_message_does_not_block(self):
+        stub = Stub(replies=[tg_reply(400, "Bad Request: message is too long"),
+                             tg_reply(403, "Forbidden: bot was kicked")])
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
+            w = H.Watcher(CFG)
+            w.send(next(H.iter_groups(entries(GHES))))
+            self.assertEqual((w.queue, stub.got), ([], []))     # 400 — не в очередь
+            w.queue = [{"text": "старое", "loud": True, "ts": time.time()},
+                       {"text": "новое", "loud": True, "ts": time.time()}]
+            w.retry_queue(force=True)                            # 403 на первое — убрано, второе ушло
+            self.assertEqual(w.queue, [])
+            self.assertEqual(len(stub.got), 1)
+            self.assertTrue(stub.got[0][1]["text"].startswith("новое"))
+        finally:
+            stub.close()
+
+    def test_retry_after_and_bad_replies(self):
+        stub = Stub(replies=[tg_reply(429, "Too Many Requests", retry_after=1)])
+        bad = Stub(replies=[(403, b"<html>proxy says no</html>"), (None, b"")])
+        try:
+            H.TG_API, H.TG_RETRY_S = stub.url, 0
+            t = time.monotonic()
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=2), H.SENT)
+            self.assertGreaterEqual(time.monotonic() - t, 0.9)   # ждал retry_after
+            H.TG_API = bad.url
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)   # не Bot API — повторить
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)   # не HTTP — без падения
+        finally:
+            stub.close()
+            bad.close()
+
+    def test_env_inline_comments(self):
+        env = H.parse_env("TG_API_URL=https://relay.example.org/x   # свой Bot API\n"
+                          "TG_THREAD_ID=42   # тема\nHOST_LABEL=\"my pc\"  # имя\nA='q # w'\nX=a#b\n")
+        self.assertEqual((env["TG_API_URL"], env["TG_THREAD_ID"], env["HOST_LABEL"], env["A"], env["X"]),
+                         ("https://relay.example.org/x", "42", "my pc", "q # w", "a#b"))
+
+    def test_queue_file_garbage(self):
+        H.STATE_DIR = self.tmpdir()
+        with open(os.path.join(H.STATE_DIR, "queue.json"), "w") as f:
+            json.dump([{"text": "ok", "ts": 1}, {"text": "bad", "ts": "x"}, "мусор"], f)
+        with open(os.path.join(H.STATE_DIR, "suppressed.json"), "w") as f:
+            json.dump({"a": {"n": "x"}, "b": {"n": 1, "since": 1, "cat": "nope", "lines": ["l"]}}, f)
+        w = H.Watcher(None)
+        self.assertEqual([m["text"] for m in w.queue], ["ok"])
+        self.assertEqual(w.suppressed, {})
+
+
 FAKE_JOURNALCTL = r'''#!/usr/bin/env python3
 import json, os, sys, time
 with open(os.environ["FAKE_ARGS"], "a") as f:
@@ -305,12 +464,15 @@ with open(os.environ["FAKE_ARGS"], "a") as f:
 for ln in open(os.environ["FAKE_LINES"]):
     sys.stdout.write(ln); sys.stdout.flush()
 time.sleep(float(os.environ.get("FAKE_HOLD", "0")))
+if os.environ.get("FAKE_RC") == "TERM":   # как при остановке службы: systemd убил и journalctl
+    os.kill(os.getpid(), 15)
+sys.exit(int(os.environ.get("FAKE_RC", "0")))
 '''
 
 
-class TestWatchEndToEnd(unittest.TestCase):
+class TestWatchEndToEnd(Base):
     def test_watch_sends_and_resumes(self):
-        d = tempfile.mkdtemp()
+        d = self.tmpdir()
         fake = os.path.join(d, "journalctl")
         with open(fake, "w") as f:
             f.write(FAKE_JOURNALCTL)
@@ -331,7 +493,8 @@ class TestWatchEndToEnd(unittest.TestCase):
                    STATE_DIRECTORY=os.path.join(d, "state"), CREDENTIALS_DIRECTORY=cred,
                    FAKE_ARGS=os.path.join(d, "args"), FAKE_LINES=lines, FAKE_HOLD="1")
         try:
-            p = subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, text=True, timeout=60)
+            p = subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, text=True,
+                               timeout=60, check=False)
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)   # journalctl закончился → код 1 (перезапуск)
             texts = [f["text"] for _, f in stub.got]
             self.assertEqual(len(texts), 2, p.stdout)
@@ -342,7 +505,7 @@ class TestWatchEndToEnd(unittest.TestCase):
                 self.assertEqual(f.read().strip(), f"s=x;i={len(BOOT_NOISE) + len(AMD_BOGUS)}")
             # второй запуск: продолжает с курсора, и journalctl вызывается без -k (иначе потеряли бы прошлую загрузку)
             open(lines, "w").close()
-            subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, timeout=60)
+            subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, timeout=60, check=False)
             with open(os.path.join(d, "args")) as f:
                 a1, a2 = [json.loads(x) for x in f]
             self.assertIn("-n", a1)
@@ -353,8 +516,45 @@ class TestWatchEndToEnd(unittest.TestCase):
         finally:
             stub.close()
 
+    def test_bad_cursor_forgotten(self):
+        d = self.tmpdir()
+        fake = os.path.join(d, "journalctl")
+        with open(fake, "w") as f:
+            f.write(FAKE_JOURNALCTL)
+        os.chmod(fake, 0o755)
+        lines = os.path.join(d, "lines.json")
+        open(lines, "w").close()
+        state = os.path.join(d, "state")
+        os.mkdir(state)
+        with open(os.path.join(state, "cursor"), "w") as f:
+            f.write("s=torn;i=")   # оборванный при записи курсор — journalctl его не примет
+        env = dict(os.environ, HWERR_JOURNALCTL=fake, STATE_DIRECTORY=state, HWERR_NOTIFY_ENV=os.path.join(d, "no"),
+                   FAKE_ARGS=os.path.join(d, "args"), FAKE_LINES=lines, FAKE_RC="1")
+        env.pop("CREDENTIALS_DIRECTORY", None)
+        p = subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, text=True,
+                           timeout=60, check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("удалено", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(state, "cursor")))
+
+    def test_stop_signal_is_not_failure(self):
+        d = self.tmpdir()
+        fake = os.path.join(d, "journalctl")
+        with open(fake, "w") as f:
+            f.write(FAKE_JOURNALCTL)
+        os.chmod(fake, 0o755)
+        lines = os.path.join(d, "lines.json")
+        open(lines, "w").close()
+        env = dict(os.environ, HWERR_JOURNALCTL=fake, STATE_DIRECTORY=os.path.join(d, "state"),
+                   HWERR_NOTIFY_ENV=os.path.join(d, "no"), FAKE_ARGS=os.path.join(d, "args"), FAKE_LINES=lines,
+                   FAKE_RC="TERM")
+        env.pop("CREDENTIALS_DIRECTORY", None)
+        p = subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, text=True,
+                           timeout=60, check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_scan(self):
-        d = tempfile.mkdtemp()
+        d = self.tmpdir()
         fake = os.path.join(d, "journalctl")
         with open(fake, "w") as f:
             f.write(FAKE_JOURNALCTL)
@@ -366,16 +566,17 @@ class TestWatchEndToEnd(unittest.TestCase):
                                     "MESSAGE": ln}) + "\n")
         env = dict(os.environ, HWERR_JOURNALCTL=fake, FAKE_ARGS=os.path.join(d, "args"), FAKE_LINES=lines)
         p = subprocess.run([sys.executable, SCRIPT, "scan", "--since", "-30d"], env=env, capture_output=True,
-                           text=True, timeout=30)
+                           text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0)
         self.assertIn("ПОХОЖЕ НА ЛОЖНУЮ ЗАПИСЬ ЯДРА", p.stdout)
         self.assertIn("событий: 1", p.stdout)
 
     def test_selftest_writes_kmsg(self):
-        d = tempfile.mkdtemp()
+        d = self.tmpdir()
         k = os.path.join(d, "kmsg")
+        open(k, "w").close()   # selftest не создаёт файл (O_WRONLY без O_CREAT) — как /dev/kmsg
         p = subprocess.run([sys.executable, SCRIPT, "selftest"], env=dict(os.environ, HWERR_KMSG=k),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0)
         with open(k) as f:
             line = f.read()

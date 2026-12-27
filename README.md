@@ -23,23 +23,33 @@ appear, so you don't find them weeks later by chance:
 - **Memory failure**: the kernel took a bad memory page offline;
 - **NMI** from hardware (SERR/IOCK, "unknown reason").
 
-Python 3.8+ (standard library only), systemd 247+. Tested on Ubuntu 26.04 and works on any distribution with
-systemd-journald (Debian, Fedora, Rocky/Alma).
+Python 3.8+ (standard library only), systemd 247+ (Ubuntu 22.04+, Debian 12+, Fedora, Rocky/Alma 9+; `install`
+checks it). Tested on Ubuntu 26.04; CI runs the tests on Python 3.8 and on the runner's current Python.
 
 ## ⚙️ How it works
 
 - One `journalctl -f -o json _TRANSPORT=kernel` process. Not `-k`: it implies `-b`, and lines written by the
   previous boot right before a crash matter too.
 - The kernel writes one error as a burst of lines. Lines with gaps ≤ 3 s form **one event → one message**
-  (up to 25 lines).
+  (up to 25 lines and about 3000 characters; Telegram's limit is 4096). An error storm is cut into events of at most
+  200 lines or 30 seconds.
 - **Loud** (with sound): uncorrected errors (fatal, UE, PCC, Memory failure) and unclear ones. **Silent**: corrected
-  ones (CE, Corrected, Deferred) and likely false ones (below).
-- **Rate limit:** one category (mce, edac, aer, apei, memory, nmi) at most once per 10 minutes. The rest is counted
-  and sent as one summary "+ N more events like this".
+  ones (CE, Corrected, Correctable, Deferred) and likely false ones (below).
+- **Rate limit:** one category and severity (for example `aer:corrected`, `edac:fatal`) at most once per 10 minutes,
+  so an uncorrected error never waits behind corrected ones. The rest is counted and sent as one summary
+  "+ N more events like this"; held-back events are kept on disk.
+- **Only real kernel messages count.** A line must start with the prefix of a kernel subsystem (`mce:`,
+  `[Hardware Error]`, `EDAC MC0:`, `<driver> <PCI address>: AER:` …), and kernel lines that carry user-controlled
+  text (`name[pid]: segfault at … in file`) are ignored, so a local user can't fake an alert with a process or file
+  name.
 - **Cursor:** the position in the journal is saved, so after a restart or reboot the service reads what it missed.
   The first start begins at "now". To look at the past: `hw-error-notify scan --since -30d`.
 - **No connection to Telegram** (a network outage, a blocked API) → the message waits in a queue (up to 30, retried
-  every 5 minutes, survives restarts) and is sent later marked "⏳ delayed".
+  every 5 minutes, survives restarts) and is sent later marked "⏳ delayed". A message the Bot API rejects for good
+  (a 4xx answer: the bot was removed from the chat, the token was revoked) is logged and dropped, so it can't block
+  the queue; on 429 the service waits `retry_after`.
+- **A broken cursor** (for example cut by a power loss) makes journalctl fail at once; the service then forgets the
+  cursor and continues from "now" instead of restarting forever.
 
 ### 🟡 Known false MCE on AMD Zen 3 (kernels 6.18–7.0)
 
@@ -48,13 +58,14 @@ banks on the other cores, read garbage and log it as an error, for example:
 
 ```
 [Hardware Error]: System Fatal error.
-[Hardware Error]: CPU:1 (19:21:2) MC25_STATUS[Over|UE|MiscV|AddrV|PCC|SyndV|-|Poison|Scrub]: 0xffff8d0cad889a00
+[Hardware Error]: CPU:1 (19:21:2) MC25_STATUS[Over|UE|MiscV|AddrV|PCC|SyndV|-|Poison|Scrub]: 0xffff888812345600
 [Hardware Error]: IPID: 0x0000000000000000, Syndrome: 0x0000000000000000
 [Hardware Error]: Bank 25 is reserved.
 ```
 
 The machine keeps running. The bank doesn't exist on that core (IPID = 0), and the "status" looks like a kernel
-pointer. A fix was proposed upstream: "x86/mce/amd: Don't poll unpopulated SMCA banks" (November 2026). Such events
+pointer. A fix was proposed upstream: ["x86/mce/amd: Don't poll unpopulated SMCA banks"](https://lists.openwall.net/linux-kernel/2026/11/07/775)
+(November 2026, not merged yet at the time of writing). Such events
 are still sent, but **silently** and with a note "looks like a false kernel record". It's worth worrying if records
 with a non-zero IPID appear, or freezes and reboots.
 
@@ -71,7 +82,8 @@ HOST_LABEL=my-pc            # machine name in the message (default: hostname)
 #TG_API_URL=https://...    # your own Bot API address / relay (optional, https only)
 ```
 
-The file is **parsed as text, never sourced**. The service gets it through systemd `LoadCredential`.
+The file is **parsed as text, never sourced**; a trailing `# comment` is not part of the value. The service gets it
+through systemd `LoadCredential`. If you use `TG_API_URL`, the relay sees the bot token: use only one you trust.
 
 ## 📁 Files
 
@@ -97,7 +109,7 @@ sudo ./install.sh selftest     # a test line into the kernel log → service →
 ## 🧰 Commands
 
 ```bash
-sudo hw-error-notify scan --since -30d   # what would have been sent in 30 days (sends nothing)
+sudo hw-error-notify scan --since -30d   # events found in 30 days (sends nothing; no rate limit or queue)
 journalctl -u hw-error-notify            # what the service did
 sudo ./install.sh status | log
 ```
@@ -108,12 +120,14 @@ sudo ./install.sh status | log
 python3 -X dev -m unittest discover -s tests -v
 ```
 
-21 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
-Telegram is a local HTTP stub. They check: matching and ignoring boot noise; grouping by gaps and PCIe AER
-continuation lines; severity and the false Zen 3 record; HTML escaping and long events; the bot file (not executed,
-owner and mode, token and chat format, `TG_API_URL`, systemd credentials); retries; the rate limit and summary; the
-queue surviving a restart; the full `watch` run with cursor resume and no token in the log; `scan`; `selftest`.
-CI also runs ShellCheck.
+34 tests, no root needed. The real journal, `/dev/kmsg` and Telegram are not touched: journalctl is a fake script,
+Telegram is a local HTTP stub. They check: matching, boot noise and forged lines (process and file names); grouping
+by gaps, PCIe AER continuation lines (old and new wording) and error storms; severity and the false Zen 3 record;
+HTML escaping and the Telegram length limit; the bot file (not executed, owner and mode, token and chat format,
+trailing comments, `TG_API_URL`, systemd credentials); retries, `retry_after`, rejected messages and broken replies;
+the rate limit by severity and its summary surviving a restart; the queue; the full `watch` run with cursor resume,
+a broken cursor and a clean stop; `scan`; `selftest`. CI runs them on Python 3.8 and the current Python, plus
+ShellCheck.
 
 ## ↩️ Undo
 
@@ -148,37 +162,48 @@ never goes to the log.
 - **Memory failure** — ядро изолировало повреждённую страницу памяти;
 - **NMI** от железа (SERR/IOCK, «unknown reason»).
 
-Python 3.8+ (только стандартная библиотека), systemd 247+. Проверено на Ubuntu 26.04, работает в любом дистрибутиве
-с systemd-journald (Debian, Fedora, Rocky/Alma).
+Python 3.8+ (только стандартная библиотека), systemd 247+ (Ubuntu 22.04+, Debian 12+, Fedora, Rocky/Alma 9+;
+`install` это проверяет). Проверено на Ubuntu 26.04; CI гоняет тесты на Python 3.8 и текущем Python.
 
 ## ⚙️ Как работает
 
 - Один процесс `journalctl -f -o json _TRANSPORT=kernel`. Не `-k`: он включает `-b`, а строки прошлой загрузки,
   записанные прямо перед сбоем, тоже нужны.
-- Ядро пишет одну ошибку пачкой строк. Строки с промежутком ≤ 3 с — **одно событие → одно сообщение** (до 25 строк).
+- Ядро пишет одну ошибку пачкой строк. Строки с промежутком ≤ 3 с — **одно событие → одно сообщение** (до 25 строк
+  и ~3000 символов: у Telegram предел 4096). Шторм ошибок режется на события по 200 строк или 30 секунд.
 - **Громко** (со звуком) — неисправленные (fatal, UE, PCC, Memory failure) и непонятные. **Без звука** —
-  исправленные (CE, Corrected, Deferred) и похожие на ложные (ниже).
-- **Лимит:** одна категория (mce, edac, aer, apei, memory, nmi) — не чаще раза в 10 минут; остальное считается и
-  приходит одной сводкой «+ ещё N таких же событий».
+  исправленные (CE, Corrected, Correctable, Deferred) и похожие на ложные (ниже).
+- **Лимит:** одна категория и тяжесть (например, `aer:corrected`, `edac:fatal`) — не чаще раза в 10 минут, так что
+  неисправленная ошибка не ждёт за исправленными; остальное считается и приходит одной сводкой «+ ещё N таких же
+  событий», отложенное хранится на диске.
+- **Считаются только настоящие сообщения ядра:** строка должна начинаться с префикса подсистемы (`mce:`,
+  `[Hardware Error]`, `EDAC MC0:`, `<драйвер> <адрес PCI>: AER:` …), а строки ядра с текстом пользователя
+  (`имя[pid]: segfault at … in файл`) пропускаются — подделать тревогу именем процесса или файла нельзя.
 - **Курсор:** место в журнале сохраняется — после перезапуска и перезагрузки служба дочитывает пропущенное. Первый
   запуск — с текущего момента. Посмотреть прошлое: `hw-error-notify scan --since -30d`.
 - **Нет связи с Telegram** (сбой сети, заблокированный API) — сообщение ждёт в очереди (до 30 шт., повтор раз
-  в 5 минут, переживает перезапуск) и уходит позже с пометкой «⏳ задержано».
+  в 5 минут, переживает перезапуск) и уходит позже с пометкой «⏳ задержано». Сообщение, которое Bot API отверг
+  насовсем (ответ 4xx: бота убрали из чата, токен отозван), пишется в журнал и пропускается — очередь оно не держит;
+  на 429 служба ждёт `retry_after`.
+- **Битый курсор** (например, оборванный при отключении питания) — journalctl сразу падает; служба забывает курсор и
+  продолжает с текущего момента, а не перезапускается бесконечно.
 
 ### 🟡 Известный ложный MCE на AMD Zen 3 (ядра 6.18–7.0)
 
 На настольных Zen 3 (например, Ryzen 5000) общие банки MCA есть только у CPU 0. Новые ядра опрашивают эти банки и на
 остальных ядрах, читают мусор и пишут его как ошибку (пример — выше, в английской части). Машина продолжает работать,
-банка на этом ядре нет (IPID = 0), а «статус» похож на указатель ядра. Исправление предложено в ядро: «x86/mce/amd:
-Don't poll unpopulated SMCA banks» (ноябрь 2026). Такие события тоже присылаются, но **без звука** и с пометкой
+банка на этом ядре нет (IPID = 0), а «статус» похож на указатель ядра. Исправление предложено в ядро:
+[«x86/mce/amd: Don't poll unpopulated SMCA banks»](https://lists.openwall.net/linux-kernel/2026/11/07/775) (ноябрь 2026, на момент написания ещё не принято).
+Такие события тоже присылаются, но **без звука** и с пометкой
 «похоже на ложную запись ядра». Тревожно — если появятся записи с ненулевым IPID, зависания или перезагрузки.
 
 ## 💬 Telegram
 
 Бот и чат — из `/etc/container-notify.env` (формат [container-notify](https://github.com/play4cake/container-notify)),
 владелец root, права `600`: `TG_BOT_TOKEN`, `TG_CHAT_ID`, `HOST_LABEL`, необязательные `TG_THREAD_ID` и `TG_API_URL`
-(свой адрес Bot API / ретранслятор, только https). Файл **разбирается как текст и не выполняется**, служба получает его
-через `LoadCredential` systemd.
+(свой адрес Bot API / ретранслятор, только https; ретранслятор видит токен бота — только свой или доверенный). Файл
+**разбирается как текст и не выполняется** (комментарий `# …` в конце строки — не часть значения), служба получает
+его через `LoadCredential` systemd.
 
 ## 🚀 Установка и команды
 
@@ -187,15 +212,16 @@ sudo ./install.sh install      # установить и запустить сл
 sudo ./install.sh test         # проверочное сообщение в Telegram
 sudo ./install.sh selftest     # строка в журнал ядра → служба → Telegram (вся цепочка)
 ./deploy.sh root@pc1 root@pc2 install    # или на несколько машин по ssh
-sudo hw-error-notify scan --since -30d   # что нашлось бы за 30 дней (ничего не отправляет)
+sudo hw-error-notify scan --since -30d   # события за 30 дней (ничего не отправляет; без лимита и очереди)
 journalctl -u hw-error-notify            # ход работы службы
 sudo ./install.sh uninstall              # откат (курсор и очередь остаются в /var/lib/private/hw-error-notify)
 ```
 
 ## ✅ Тесты
 
-`python3 -X dev -m unittest discover -s tests -v` — 21 тест без root; настоящие журнал, `/dev/kmsg` и Telegram не
-трогаются (поддельный journalctl и локальная заглушка Telegram). В CI ещё ShellCheck.
+`python3 -X dev -m unittest discover -s tests -v` — 34 теста без root; настоящие журнал, `/dev/kmsg` и Telegram не
+трогаются (поддельный journalctl и локальная заглушка Telegram). CI гоняет их на Python 3.8 и текущем Python, плюс
+ShellCheck.
 
 ## 🔒 Безопасность
 

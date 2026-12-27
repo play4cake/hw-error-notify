@@ -11,19 +11,21 @@
 #                                   (проверка всей цепочки: журнал → служба → Telegram); нужен root
 #   hw-error-notify version
 #
-# 2026-12-27: сделано после записи «[Hardware Error]: System Fatal error» на ПК с Ryzen 7 5800X3D (ядро 7.0) —
+# 2026-12-27: сделано после записи «[Hardware Error]: System Fatal error» на ПК с AMD Zen 3 (ядро 7.0) —
 # о таких записях надо узнавать сразу, а не при случайном просмотре журнала. Та запись оказалась ложной: ядро
 # опрашивает на втором и следующих ядрах Zen 3 банки MCA, которых там нет (IPID = 0), и принимает мусор за ошибку
-# (патч «x86/mce/amd: Don't poll unpopulated SMCA banks», ноябрь 2026). Такие события тоже присылаются, но без звука
-# и с пометкой «похоже на ложную запись ядра» — см. is_bogus().
+# (патч «x86/mce/amd: Don't poll unpopulated SMCA banks», ноябрь 2026; на 2026-12-27 ещё не в основной ветке ядра).
+# Такие события тоже присылаются, но без звука и с пометкой «похоже на ложную запись ядра» — см. is_bogus().
 #
 # Устройство: один процесс «journalctl -f -o json _TRANSPORT=kernel». Строки, похожие на аппаратную ошибку
 # (MATCH, кроме IGNORE), собираются в событие: ядро пишет одну ошибку пачкой строк, пачка — строки с промежутком
-# ≤ GROUP_GAP_S секунд. Одно событие — одно сообщение. Одна категория (mce/edac/aer/…) — не чаще раза в RATE_S
-# секунд: остальное считается и приходит одной сводкой. Место в журнале (курсор) хранится в STATE_DIR — после
-# перезапуска и перезагрузки служба дочитывает пропущенное, в том числе строки, записанные прямо перед сбоем.
-# Нет связи с Telegram (домашний ПК без VPN: api.telegram.org из РФ напрямую недоступен) — сообщение ждёт в очереди
-# STATE_DIR/queue.json и уходит, когда связь появится; TG_API_URL в файле бота — свой адрес Bot API (ретранслятор).
+# ≤ GROUP_GAP_S секунд (шторм ошибок режется на события по GROUP_MAX_LINES строк / GROUP_MAX_S секунд). Одно
+# событие — одно сообщение. Одна категория и тяжесть (mce/edac/aer/… × неисправленная/исправленная) — не чаще раза
+# в RATE_S секунд: остальное считается и приходит одной сводкой (отложенное хранится на диске). Место в журнале
+# (курсор) хранится в STATE_DIR — после перезапуска и перезагрузки служба дочитывает пропущенное, в том числе строки,
+# записанные прямо перед сбоем. Нет связи с Telegram (например, api.telegram.org недоступен из сети машины) —
+# сообщение ждёт в очереди STATE_DIR/queue.json и уходит, когда связь появится; TG_API_URL в файле бота — свой адрес
+# Bot API (ретранслятор). Сообщение, которое Telegram отверг насовсем (4xx), не блокирует очередь — пропускается.
 import html
 import json
 import os
@@ -38,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 NAME = "hw-error-notify"
 
 # Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
@@ -64,30 +66,39 @@ QUEUE_MAX = 30                                 # неотправленных с
 CURSOR_SAVE_S = 10.0                           # курсор пишем на диск не чаще раза в 10 с
 MAX_LINES = 25                                 # строк события в сообщении
 MAX_LINE_LEN = 300
+BODY_MAX = 3000                                # символов текста ядра в сообщении (у Telegram предел 4096)
+GROUP_MAX_LINES = 200                          # шторм ошибок: событие закрывается после стольких строк…
+GROUP_MAX_S = 30.0                             # …или через столько секунд от первой строки
 SELFTEST_TEXT = "hw-error-notify self-test: проверка цепочки журнал -> служба -> Telegram (это не ошибка)"
 
-# Строки журнала ядра, которые считаем аппаратной ошибкой.
+# Строки журнала ядра, которые считаем аппаратной ошибкой. Привязаны к началу строки (префикс подсистемы ядра):
+# 2026-12-27 (проверка перед публикацией) — иначе обычный пользователь подделал бы тревогу через имя процесса
+# (до 15 символов) или имя файла в строках ядра вида «имя[pid]: segfault at … in файл».
 MATCH = re.compile(r"""
-    \[Hardware\ Error\]                                   # MCE (AMD/Intel), APEI GHES, BERT
-  | \bmce:.*\bMachine\ [Cc]heck
-  | \bMachine\ [Cc]heck\ (events\ logged|Exception)
-  | \bEDAC\b.*\b\d+\ (CE|UE)\b                            # EDAC MC0: 1 CE on …
-  | \bEDAC\b.*\b(?:un)?corrected\ error
-  | \bAER:.*\b(?:[Cc]orrected|[Uu]ncorrect(?:ed|able)|[Ff]atal|[Nn]on-[Ff]atal|Multiple)\b
-  | \bMemory\ failure:
-  | \bNMI\b.*\b(?:SERR|IOCK|unknown\ reason)
-  | \bhw-error-notify\ self-test\b
-""", re.X)
-# Служебные строки загрузки, в которых есть те же слова, но это не ошибки.
+    ^(?:[\w.-]+:\ )?(?:\{\d+\})?\[Hardware\ Error\]           # MCE (AMD/Intel), APEI GHES, BERT
+  | ^mce:\ .*\bMachine\ [Cc]heck
+  | ^(?:mce:\ )?Machine\ [Cc]heck\ (?:events\ logged|Exception)
+  | ^EDAC\ (?:[\w-]+\ )?MC\d+:\ \d+\ (?:CE|UE)\ (?![\s(\[])        # EDAC MC0: 1 CE on …
+  | ^EDAC\ [\w\ -]*:\ .*\b(?:un)?corrected\ error
+  | ^[\w.-]+\ [0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]:\ AER:\ .*
+      \b(?:[Cc]orrect(?:ed|able)|[Uu]ncorrect(?:ed|able)|[Ff]atal|[Nn]on-[Ff]atal|Multiple)\b
+  | ^Memory\ failure:\ 0x[0-9a-f]+:
+  | ^(?:Uhhuh\.\ )?NMI\b.*\b(?:SERR|IOCK|unknown\ reason)
+  | ^hw-error-notify\ self-test:
+""", re.VERBOSE)
+# Служебные строки загрузки, в которых есть те же слова, но это не ошибки; и строки ядра с текстом пользователя
+# (имя процесса, имя файла) — их подделать может кто угодно.
 IGNORE = re.compile(
     r"enabled with IRQ|In-kernel MCE decoding enabled|EDAC MC: Ver|Thermal monitoring enabled"
     r"|AER: enabled|HEST: |GHES: APEI firmware first mode|BERT: Boot Error Record Table support"
-    r"|Error Record Serialization Table")
+    r"|Error Record Serialization Table"
+    r"|\[\d+\]:? (?:segfault at|general protection|trap |syscall )|^traps: |\(\d+\) used greatest stack depth"
+    r"|unexpected fatal signal")
 # Продолжение уже начатого события (только внутри него): подробности PCIe AER идут строками без ключевых слов.
 CONT = re.compile(r"PCIe Bus Error|error status/mask=|(?:^|:)\s+\[\s?\d+\]\s+[A-Za-z]|TLP Header|AER: +\w")
 FATAL = re.compile(r"Fatal|fatal|Uncorrect|uncorrect|\bUE\b|\bPCC\b|Memory failure|Machine Check Exception"
                    r"|event severity: (?:fatal|recoverable)")
-CORRECTED = re.compile(r"Corrected|corrected|\bCE\b|Deferred|deferred")
+CORRECTED = re.compile(r"Correct(?:ed|able)|correct(?:ed|able)|\bCE\b|Deferred|deferred")
 
 TITLES = {
     "mce": "Ошибка процессора (MCE)",
@@ -157,6 +168,31 @@ class Group:
         self.last_ts = ts
         self.lines.append(line)
 
+    def closes_before(self, ts, line):
+        """Новая строка уже не входит в это событие: пауза, шторм (предел строк/времени — иначе событие не
+        закроется часами, а строки копятся в памяти) или самопроверка рядом с настоящей ошибкой."""
+        return (ts - self.last_ts > GROUP_GAP_S or len(self.lines) >= GROUP_MAX_LINES
+                or ts - self.first_ts > GROUP_MAX_S
+                or (is_match(line) and (category(line) == "selftest") != (self.cat == "selftest")))
+
+    def to_dict(self):
+        return {"cat": self.cat, "first_ts": self.first_ts, "last_ts": self.last_ts, "lines": self.lines}
+
+    @classmethod
+    def from_dict(cls, d):
+        lines = [x for x in d.get("lines", []) if isinstance(x, str)][:GROUP_MAX_LINES]
+        if not lines or d.get("cat") not in TITLES or not all(isinstance(d.get(k), (int, float))
+                                                              for k in ("first_ts", "last_ts")):
+            return None
+        g = cls(d["first_ts"], lines[0])
+        g.lines, g.cat, g.last_ts = lines, d["cat"], d["last_ts"]
+        return g
+
+
+def kind_of(g):
+    """Тяжесть события для лимита и журнала: bogus (ложная запись ядра) / fatal / corrected / unknown."""
+    return "bogus" if g.cat == "mce" and is_bogus(g.lines) else severity(g.lines)
+
 
 def build_message(g, host, suppressed=0, since_ts=None):
     """Текст сообщения (HTML) и громкость: громко — только неисправленные ошибки, не похожие на ложные."""
@@ -178,10 +214,18 @@ def build_message(g, host, suppressed=0, since_ts=None):
     if g.cat != "selftest":
         head += f" · {sev_ru}"
     parts = [head, f"🕒 {when}"]
-    shown = [ln[:MAX_LINE_LEN] + ("…" if len(ln) > MAX_LINE_LEN else "") for ln in g.lines[:MAX_LINES]]
+    # 2026-12-27: предел и по строкам, и по общей длине — 25 длинных строк EDAC дали бы > 4096 символов, Telegram
+    # отвечает 400, и сообщение не ушло бы никогда.
+    shown, used = [], 0
+    for ln in g.lines[:MAX_LINES]:
+        s = ln[:MAX_LINE_LEN] + ("…" if len(ln) > MAX_LINE_LEN else "")
+        used += len(html.escape(s)) + 1
+        if used > BODY_MAX:
+            break
+        shown.append(s)
     body = "\n".join(shown)
-    if len(g.lines) > MAX_LINES:
-        body += f"\n… и ещё {len(g.lines) - MAX_LINES} строк (весь текст: journalctl -k)"
+    if len(g.lines) > len(shown):
+        body += f"\n… и ещё {len(g.lines) - len(shown)} строк (весь текст: journalctl -k)"
     parts.append(f"<pre>{html.escape(body)}</pre>")
     if bogus:
         parts.append("⚠️ Похоже на ложную запись ядра, а не на сбой железа: банк MCA не существует на этом ядре "
@@ -205,8 +249,10 @@ def parse_env(text):
         if not m:
             continue
         v = m.group(2).strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            v = v[1:-1]
+        # 2026-12-27: комментарий в конце строки («KEY=знач   # пояснение», как в примере container-notify) — не
+        # часть значения; в кавычках — значение до закрывающей кавычки.
+        q = re.match(r"""(["'])(.*?)\1\s*(?:#.*)?$""", v)
+        v = q.group(2) if q else re.split(r"\s+#", v, maxsplit=1)[0].strip()
         out[m.group(1)] = v
     return out
 
@@ -245,6 +291,18 @@ def load_notify_env(path=None, check_owner=True):
             "host": env.get("HOST_LABEL", "") or socket.gethostname().split(".")[0], "api": api or TG_API}
 
 
+SENT, RETRY, DROP = "sent", "retry", "drop"   # отправлено / повторить позже / Telegram отверг насовсем
+
+
+def _tg_error(e):
+    """Ответ Bot API на ошибку ({"ok": false, "description": …, "parameters": …}) или {} (не JSON — прокси и т.п.)."""
+    try:
+        d = json.loads(e.read(65536).decode("utf-8", "replace"))
+    except Exception:   # noqa: BLE001 — любой мусор в ответе = «не ответ Bot API»
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
 def tg_send(cfg, text, loud, attempts=3):
     data = {"chat_id": cfg["chat"], "text": text, "parse_mode": "HTML",
             "disable_notification": "false" if loud else "true", "disable_web_page_preview": "true"}
@@ -253,20 +311,33 @@ def tg_send(cfg, text, loud, attempts=3):
     body = urllib.parse.urlencode(data).encode()
     url = f"{cfg.get('api') or TG_API}/bot{cfg['token']}/sendMessage"
     for attempt in range(attempts):
+        wait = TG_RETRY_S
         try:
             with urllib.request.urlopen(urllib.request.Request(url, body), timeout=20) as r:
                 if r.status == 200:
-                    return True
+                    return SENT
                 err = f"HTTP {r.status}"
         except urllib.error.HTTPError as e:   # в тексте ошибок нет адреса — токен не попадает в журнал
             err = f"HTTP {e.code}"
+            info = _tg_error(e)
             e.close()
-        except (urllib.error.URLError, OSError) as e:
+            if e.code == 429:   # слишком часто — ждать, сколько сказал Telegram
+                p = info.get("parameters")
+                ra = p.get("retry_after") if isinstance(p, dict) else None
+                if isinstance(ra, int) and ra > 0:
+                    wait = min(ra, 60)
+            elif 400 <= e.code < 500 and info.get("ok") is False:
+                # 2026-12-27: отказ самого Bot API (длинный текст, бота убрали из чата, токен отозван) — повтор не
+                # поможет; раньше такое сообщение навсегда вставало первым в очередь и держало все следующие.
+                desc = re.sub(r"[^\w .,:;()'\"-]", "", str(info.get("description", "")))[:200]
+                log(f"Telegram отверг сообщение ({err}: {desc}) — повтор не поможет, сообщение пропущено")
+                return DROP
+        except Exception as e:   # noqa: BLE001 — сеть, TLS, кривой ответ ретранслятора (http.client.*)
             err = type(e).__name__
         log(f"Telegram: попытка {attempt + 1} не удалась ({err})")
         if attempt + 1 < attempts:
-            time.sleep(TG_RETRY_S)
-    return False
+            time.sleep(wait)
+    return RETRY
 
 
 # --- журнал -----------------------------------------------------------------------------------------------------
@@ -292,7 +363,7 @@ def iter_groups(entries):
     """Собрать события из потока (курсор, время, текст) — для scan и тестов."""
     g = None
     for _cur, ts, msg in entries:
-        if g and ts - g.last_ts > GROUP_GAP_S:
+        if g and g.closes_before(ts, msg):
             yield g
             g = None
         if not wanted(msg, g is not None):
@@ -305,16 +376,28 @@ def iter_groups(entries):
         yield g
 
 
+def atomic_write(path, data):
+    """Записать файл целиком: через .tmp + fsync + rename — после сбоя питания либо старый файл, либо новый."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 class Watcher:
     def __init__(self, cfg):
         self.cfg = cfg
         self.host = cfg["host"] if cfg else socket.gethostname().split(".")[0]
         self.group = None
         self.group_seen = 0.0              # когда (по часам службы) пришла последняя строка события
-        self.last_sent = {}                # категория → время отправки
-        self.suppressed = {}               # категория → [сколько, с какого времени, последнее событие]
+        # Лимит — по «категория:тяжесть» (aer:corrected, edac:fatal…): неисправленная ошибка не ждёт 10 минут
+        # из-за исправленной той же категории (2026-12-27).
+        self.last_sent = {}                # ключ → время отправки
         self.cursor = None                 # последняя обработанная запись
-        self.safe_cursor = None            # до какой записи всё отправлено (его и сохраняем)
+        self.safe_cursor = None            # до какой записи всё отправлено или отложено на диск (его и сохраняем)
         self.saved = None
         self.saved_at = 0.0
         self.cursor_file = os.path.join(STATE_DIR, "cursor")
@@ -323,6 +406,10 @@ class Watcher:
         self.queue_file = os.path.join(STATE_DIR, "queue.json")
         self.queue = self.load_queue()
         self.queue_try = 0.0
+        # Отложенные лимитом события: ключ → [сколько, с какого времени, последнее событие]. Хранятся на диске
+        # (STATE_DIR/suppressed.json): курсор уже ушёл дальше них, и после сбоя они иначе пропали бы.
+        self.suppressed_file = os.path.join(STATE_DIR, "suppressed.json")
+        self.suppressed = self.load_suppressed()
 
     # курсор
     def load_cursor(self):
@@ -330,39 +417,41 @@ class Watcher:
             with open(self.cursor_file, encoding="ascii") as f:
                 c = f.read().strip()
             return c if re.fullmatch(r"[\x21-\x7e]{1,1024}", c) else None
-        except OSError:
+        except (OSError, ValueError):
             return None
 
     def save_cursor(self, force=False):
         c = self.safe_cursor
         if not c or c == self.saved or (not force and time.monotonic() - self.saved_at < CURSOR_SAVE_S):
             return
-        tmp = self.cursor_file + ".tmp"
         try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            with open(tmp, "w", encoding="ascii") as f:
-                f.write(c + "\n")
-            os.replace(tmp, self.cursor_file)
+            atomic_write(self.cursor_file, c + "\n")
             self.saved, self.saved_at = c, time.monotonic()
         except OSError as e:
             log(f"не удалось сохранить курсор ({type(e).__name__})")
+
+    def forget_cursor(self):
+        try:
+            os.unlink(self.cursor_file)
+        except OSError:
+            pass
+        self.saved = None
 
     # очередь неотправленного
     def load_queue(self):
         try:
             with open(self.queue_file, encoding="utf-8") as f:
                 q = json.load(f)
-            return [m for m in q if isinstance(m, dict) and isinstance(m.get("text"), str)][-QUEUE_MAX:]
         except (OSError, ValueError):
             return []
+        if not isinstance(q, list):
+            return []
+        return [m for m in q if isinstance(m, dict) and isinstance(m.get("text"), str)
+                and isinstance(m.get("ts", 0), (int, float))][-QUEUE_MAX:]
 
     def save_queue(self):
-        tmp = self.queue_file + ".tmp"
         try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.queue, f, ensure_ascii=False)
-            os.replace(tmp, self.queue_file)
+            atomic_write(self.queue_file, json.dumps(self.queue, ensure_ascii=False))
         except OSError as e:
             log(f"не удалось сохранить очередь ({type(e).__name__})")
 
@@ -373,18 +462,44 @@ class Watcher:
         while self.queue:
             m = self.queue[0]
             late = time.strftime("%d.%m %H:%M", time.localtime(m.get("ts", time.time())))
-            text = m["text"] + f"\n<i>⏳ задержано: не было связи с Telegram (событие отправлялось {late})</i>"
-            if not tg_send(self.cfg, text, bool(m.get("loud")), attempts=1):
+            text = m["text"] + f"\n<i>⏳ задержано: не было связи с Telegram (событие от {late})</i>"
+            res = tg_send(self.cfg, text, bool(m.get("loud")), attempts=1)
+            if res == RETRY:
                 log(f"очередь: связи с Telegram всё ещё нет, ждут {len(self.queue)}")
                 break
             self.queue.pop(0)
-            log(f"очередь: задержанное сообщение отправлено, осталось {len(self.queue)}")
+            log(("очередь: задержанное сообщение отправлено" if res == SENT
+                 else "очередь: Telegram отверг сообщение — убрано из очереди") + f", осталось {len(self.queue)}")
         self.save_queue()
+
+    # отложенное лимитом
+    def load_suppressed(self):
+        try:
+            with open(self.suppressed_file, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        out = {}
+        for key, v in (d.items() if isinstance(d, dict) else []):
+            if not (isinstance(v, dict) and isinstance(v.get("n"), int)
+                    and isinstance(v.get("since"), (int, float))):
+                continue
+            g = Group.from_dict(v)
+            if g and v["n"] > 0:
+                out[str(key)] = [v["n"], v["since"], g]
+        return out
+
+    def save_suppressed(self):
+        d = {k: dict(g.to_dict(), n=n, since=since) for k, (n, since, g) in self.suppressed.items()}
+        try:
+            atomic_write(self.suppressed_file, json.dumps(d, ensure_ascii=False))
+        except OSError as e:
+            log(f"не удалось сохранить отложенные события ({type(e).__name__})")
 
     # события
     def feed(self, cursor, ts, msg):
         # сначала закрыть старое событие — курсор при этом ещё на предыдущей записи (она последняя в событии)
-        if self.group and ts - self.group.last_ts > GROUP_GAP_S:
+        if self.group and self.group.closes_before(ts, msg):
             self.flush()
         if wanted(msg, self.group is not None):
             if self.group:
@@ -400,10 +515,12 @@ class Watcher:
         if self.group and time.monotonic() - self.group_seen > GROUP_GAP_S:
             self.flush()
         now = time.time()
-        for cat, (n, since, g) in list(self.suppressed.items()):
-            if n and now - self.last_sent.get(cat, 0) >= RATE_S:
-                del self.suppressed[cat]
-                self.send(g, n - 1, since)   # последнее отложенное событие + сколько было до него
+        due = [k for k in self.suppressed if now - self.last_sent.get(k, 0) >= RATE_S]
+        for key in due:
+            n, since, g = self.suppressed.pop(key)
+            self.send(g, n - 1, since)   # последнее отложенное событие + сколько было до него
+        if due:
+            self.save_suppressed()
         self.retry_queue()
         self.save_cursor()
 
@@ -411,36 +528,39 @@ class Watcher:
         g, self.group = self.group, None
         if not g:
             return
+        key = f"{g.cat}:{kind_of(g)}"
+        if g.cat != "selftest" and time.time() - self.last_sent.get(key, 0) < RATE_S:
+            n, since, _ = self.suppressed.get(key, [0, g.first_ts, None])
+            self.suppressed[key] = [n + 1, since, g]
+            self.save_suppressed()   # до сдвига курсора — иначе после сбоя событие потерялось бы
+            log(f"событие {key}: {len(g.lines)} строк — отложено (лимит, всего отложено {n + 1})")
+        else:
+            self.send(g)
         self.safe_cursor = self.cursor
-        now = time.time()
-        if g.cat != "selftest" and now - self.last_sent.get(g.cat, 0) < RATE_S:
-            n, since, _ = self.suppressed.get(g.cat, [0, g.first_ts, None])
-            self.suppressed[g.cat] = [n + 1, since, g]
-            log(f"событие {g.cat}: {len(g.lines)} строк — отложено (лимит, всего отложено {n + 1})")
-            return
-        self.send(g)
 
     def send(self, g, suppressed=0, since_ts=None):
         text, loud = build_message(g, self.host, suppressed, since_ts)
-        kind = "ложное(?)" if g.cat == "mce" and is_bogus(g.lines) else severity(g.lines)
-        self.last_sent[g.cat] = time.time()
+        kind = kind_of(g)
+        self.last_sent[f"{g.cat}:{kind}"] = time.time()
         if not self.cfg:
             log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram не настроен")
             return
-        ok = not self.queue and tg_send(self.cfg, text, loud)   # очередь не пуста — связи нет, не ждём 3 попытки
-        if not ok:
+        # очередь не пуста — связи нет: не ждём 3 попытки, встаём в очередь за остальными
+        res = RETRY if self.queue else tg_send(self.cfg, text, loud)
+        if res == RETRY:
             self.queue = (self.queue + [{"text": text, "loud": loud, "ts": time.time()}])[-QUEUE_MAX:]
             self.queue_try = time.monotonic()
             self.save_queue()
-        log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram: "
-            + ("отправлено" if ok else f"НЕ отправлено, в очереди ({len(self.queue)}), повтор раз в "
-               f"{int(QUEUE_RETRY_S // 60)} мин"))
+        status = {SENT: "отправлено", DROP: "ОТВЕРГНУТО Telegram (см. строку выше), не повторяется",
+                  RETRY: f"НЕ отправлено, в очереди ({len(self.queue)}), повтор раз в {int(QUEUE_RETRY_S // 60)} мин"}
+        log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram: {status[res]}")
 
     def finish(self):
         self.flush()
         for n, since, g in list(self.suppressed.values()):
             self.send(g, n - 1, since)
         self.suppressed.clear()
+        self.save_suppressed()
         self.save_queue()
         self.safe_cursor = self.cursor
         self.save_cursor(force=True)
@@ -459,12 +579,15 @@ def cmd_watch():
     if w.queue:
         log(f"в очереди {len(w.queue)} неотправленных сообщений — пробую отправить")
         w.retry_queue(force=True)
+    if w.suppressed:
+        log(f"отложенных лимитом событий с прошлого запуска: {len(w.suppressed)} — уйдут сводкой")
     log(f"{NAME} {VERSION}: слежу за журналом ядра"
         + (" с сохранённого места" if cursor else " с текущего момента (первый запуск)")
         + ("" if cfg else "; Telegram НЕ настроен — только журнал службы"))
     stop = []
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: stop.append(1))
+    started = time.monotonic()
     p = subprocess.Popen(journal_cmd(cursor), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
     fd, buf, rc = p.stdout.fileno(), b"", 0
     while not stop:
@@ -475,7 +598,18 @@ def cmd_watch():
         if r:
             chunk = os.read(fd, 65536)
             if not chunk:   # journalctl завершился — пусть systemd перезапустит службу
-                log(f"journalctl завершился (код {p.wait()}) — выхожу, systemd перезапустит")
+                code = p.wait()
+                if code < 0 or stop:
+                    # 2026-12-27: остановка службы — systemd шлёт SIGTERM всей группе, journalctl может выйти
+                    # раньше, чем сработает наш обработчик; это не сбой (иначе unit помечался «failed»).
+                    break
+                log(f"journalctl завершился (код {code}) — выхожу, systemd перезапустит")
+                if cursor and code > 0 and w.cursor is None and time.monotonic() - started < 15:
+                    # 2026-12-27: битый курсор (обрыв питания при записи и т.п.) — journalctl сразу выходит с
+                    # ошибкой, и служба перезапускалась бы так бесконечно, не присылая ничего. Курсор забываем.
+                    w.forget_cursor()
+                    log("journalctl не принял сохранённое место в журнале — оно удалено, "
+                        "после перезапуска слежу с текущего момента")
                 rc = 1
                 break
             buf += chunk
@@ -497,7 +631,7 @@ def cmd_watch():
 
 def cmd_scan(args):
     cmd = [JOURNALCTL, "-o", "json", "--no-pager", "--output-fields=MESSAGE", "_TRANSPORT=kernel"] + (args or ["-b"])
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.run(cmd, capture_output=True, check=False)
     if p.returncode:
         log(f"journalctl: код {p.returncode}: {p.stderr.decode(errors='replace').strip()[:300]}")
         return 1
@@ -518,16 +652,28 @@ def cmd_test():
         return 1
     text = (f"✅ <b>Проверка {NAME}</b>\nБот и чат настроены: сюда придут аппаратные ошибки из журнала ядра "
             f"(MCE, EDAC, PCIe AER, APEI).\n<i>🖥 {html.escape(cfg['host'])} · {NAME} {VERSION}</i>")
-    ok = tg_send(cfg, text, False)
+    ok = tg_send(cfg, text, False) == SENT
     log("Telegram: отправлено" if ok else "Telegram: НЕ отправилось")
     return 0 if ok else 1
 
 
 def cmd_selftest():
     # <4> — уровень warning; строка уйдёт в журнал ядра так же, как настоящая ошибка, и служба её подхватит.
-    try:
-        with open(KMSG, "w", encoding="utf-8") as f:
-            f.write(f"<4>{SELFTEST_TEXT}\n")
+    if KMSG == "/dev/kmsg":
+        try:
+            with open("/proc/sys/kernel/printk_devkmsg", encoding="ascii") as f:
+                devkmsg = f.read().strip()
+        except OSError:
+            devkmsg = ""
+        if devkmsg == "off":
+            log("kernel.printk_devkmsg=off — ядро молча отбрасывает строки из /dev/kmsg, самопроверка невозможна")
+            return 1
+    try:   # без O_CREAT/O_TRUNC: только запись в существующее устройство
+        fd = os.open(KMSG, os.O_WRONLY | os.O_NOCTTY)
+        try:
+            os.write(fd, f"<4>{SELFTEST_TEXT}\n".encode())
+        finally:
+            os.close(fd)
     except OSError as e:
         log(f"не удалось записать в {KMSG} ({type(e).__name__}) — нужен root")
         return 1
@@ -549,7 +695,7 @@ def main(argv):
         print(f"{NAME} {VERSION}")
         return 0
     with open(__file__, encoding="utf-8") as f:
-        print("".join(ln[2:] if ln.startswith("# ") else "\n" for ln in f.readlines()[1:14]), end="")
+        print("".join(ln[2:] if ln.startswith("# ") else "\n" for ln in f.readlines()[1:13]), end="")
     return 2
 
 
