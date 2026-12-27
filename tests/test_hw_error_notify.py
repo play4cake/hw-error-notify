@@ -410,7 +410,7 @@ class TestHardening(Base):
 
     def test_rejected_message_does_not_block(self):
         stub = Stub(replies=[tg_reply(400, "Bad Request: message is too long"),
-                             tg_reply(403, "Forbidden: bot was kicked")])
+                             tg_reply(413, "Request Entity Too Large")])
         try:
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher(CFG)
@@ -418,10 +418,26 @@ class TestHardening(Base):
             self.assertEqual((w.queue, stub.got), ([], []))     # 400 — не в очередь
             w.queue = [{"text": "старое", "loud": True, "ts": time.time()},
                        {"text": "новое", "loud": True, "ts": time.time()}]
-            w.retry_queue(force=True)                            # 403 на первое — убрано, второе ушло
+            w.retry_queue(force=True)                            # 413 на первое — убрано, второе ушло
             self.assertEqual(w.queue, [])
             self.assertEqual(len(stub.got), 1)
             self.assertTrue(stub.got[0][1]["text"].startswith("новое"))
+        finally:
+            stub.close()
+
+    def test_broken_bot_keeps_queue(self):
+        # 401/403/404 — бот сломан (токен, чат): сообщение ждёт, очередь не стирается; одна попытка, а не три
+        stub = Stub(replies=[tg_reply(401, "Unauthorized"), tg_reply(403, "Forbidden: bot was kicked")])
+        try:
+            H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
+            w = H.Watcher(CFG)
+            w.send(next(H.iter_groups(entries(GHES))))
+            self.assertEqual((len(w.queue), len(stub.tried)), (1, 1))
+            w.retry_queue(force=True)                            # 403 — всё ещё сломан
+            self.assertEqual(len(w.queue), 1)
+            w.retry_queue(force=True)                            # починили
+            self.assertEqual(w.queue, [])
+            self.assertEqual(stub.got[0][1]["disable_notification"], "false")   # громкое осталось громким
         finally:
             stub.close()
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 2026-12-27
+
+- Telegram answers 401, 403 and 404 (a revoked or mistyped token, the bot removed from the chat) no longer empty the
+  queue: the message waits until the bot is fixed (one try instead of three, a line in the log). Only 400 and 413,
+  which reject the message itself, drop it.
+- 35 tests.
+
 ## 1.0.1 — 2026-12-27
 
 Fixes from an independent review before publishing:

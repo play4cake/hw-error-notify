@@ -40,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 NAME = "hw-error-notify"
 
 # Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
@@ -326,12 +326,18 @@ def tg_send(cfg, text, loud, attempts=3):
                 ra = p.get("retry_after") if isinstance(p, dict) else None
                 if isinstance(ra, int) and ra > 0:
                     wait = min(ra, 60)
-            elif 400 <= e.code < 500 and info.get("ok") is False:
-                # 2026-12-27: отказ самого Bot API (длинный текст, бота убрали из чата, токен отозван) — повтор не
-                # поможет; раньше такое сообщение навсегда вставало первым в очередь и держало все следующие.
+            elif e.code in (400, 413) and info.get("ok") is False:
+                # 2026-12-27: Bot API отверг само сообщение (кривой текст, слишком большое) — повтор не поможет;
+                # раньше такое сообщение навсегда вставало первым в очередь и держало все следующие.
                 desc = re.sub(r"[^\w .,:;()'\"-]", "", str(info.get("description", "")))[:200]
                 log(f"Telegram отверг сообщение ({err}: {desc}) — повтор не поможет, сообщение пропущено")
                 return DROP
+            elif e.code in (401, 403, 404) and info.get("ok") is False:
+                # 1.0.2: это не сообщение, а бот (токен отозван или с опечаткой, бот убран из чата) — сообщение ждёт
+                # в очереди, пока бота не починят; раньше такие ответы стирали всю очередь по одному.
+                desc = re.sub(r"[^\w .,:;()'\"-]", "", str(info.get("description", "")))[:200]
+                log(f"Telegram не принимает бота ({err}: {desc}) — проверьте токен и чат; сообщение ждёт в очереди")
+                return RETRY
         except Exception as e:   # noqa: BLE001 — сеть, TLS, кривой ответ ретранслятора (http.client.*)
             err = type(e).__name__
         log(f"Telegram: попытка {attempt + 1} не удалась ({err})")
