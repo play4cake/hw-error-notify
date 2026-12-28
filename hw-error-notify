@@ -291,7 +291,7 @@ def load_notify_env(path=None, check_owner=True):
             "host": env.get("HOST_LABEL", "") or socket.gethostname().split(".")[0], "api": api or TG_API}
 
 
-# --- визор telegram-visord-notify (1.1.0, 2026-12-28: решение пользователя — все алерты через один визор) ---------
+# --- визор telegram-visord-notify (1.1.0, 2026-12-28: все алерты через один визор) ---------
 # Если на машине стоит клиент визора (файл TV_URL / TV_TOKEN / TV_FALLBACK_AFTER), сообщения идут в визор по HTTP:
 # его очередь, бот хоста, подпись «hw-error-notify · хост». Клиент tv-send служба не вызывает: она работает под
 # DynamicUser, а файл клиента — root 600. systemd отдаёт службе копию файла (LoadCredential=visord.env); файла нет —
