@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- README: a banner, pictures (Telegram messages, terminals, diagram) and one row of badges; no code changes.
+
 ## 1.1.1 — 2026-12-28
 
 - Fix: the fallback for machines without the gateway file is now `SetCredential=visord.env:#` instead of an empty

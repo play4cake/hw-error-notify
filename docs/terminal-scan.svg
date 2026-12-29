@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="680" viewBox="0 0 1000 680">
+  <!-- Terminal: scan of the past 30 days and the log of the service. Output as printed by hw-error-notify 1.1.1 (in Russian), kernel lines from tests/ -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#120f26"/><stop offset="1" stop-color="#1d1740"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2159"/><stop offset="1" stop-color="#231b4a"/>
+    </linearGradient>
+    <filter id="sh" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+  <rect width="1000" height="680" rx="16" fill="url(#bg)"/>
+  <rect x="12" y="12" width="976" height="656" rx="12" fill="#0d0b1c" stroke="#3a3170" filter="url(#sh)"/>
+  <path d="M12 24 A12 12 0 0 1 24 12 H976 A12 12 0 0 1 988 24 V46 H12 Z" fill="url(#bar)"/>
+  <circle cx="34" cy="29" r="6" fill="#ff6f7d"/><circle cx="54" cy="29" r="6" fill="#ffb84d"/><circle cx="74" cy="29" r="6" fill="#5ee6a0"/>
+  <text x="500" y="34" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="13" fill="#c8bdf2" text-anchor="middle">workstation — hw-error-notify: errors of the last 30 days, the log of the service</text>
+  <g font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" font-size="13" fill="#e6e1ff">
+    <g>
+      <text x="26" y="74"><tspan fill="#5ee6a0">$</tspan> sudo hw-error-notify scan --since -30d</text>
+      <text x="26" y="93"><tspan fill="#ffb84d">=== 2026-12-03 21:03:18 Ошибка процессора (MCE) [ПОХОЖЕ НА ЛОЖНУЮ ЗАПИСЬ ЯДРА]</tspan></text>
+      <text x="26" y="112">    mce: [Hardware Error]: Machine check events logged</text>
+      <text x="26" y="131">    [Hardware Error]: System Fatal error.</text>
+      <text x="26" y="150">    [Hardware Error]: CPU:1 (19:21:2) MC25_STATUS[Over|UE|MiscV|AddrV|PCC|SyndV|-|Poison|Scrub]: 0xffff888812345600</text>
+      <text x="26" y="169">    [Hardware Error]: Error Addr: 0x0000000000000000</text>
+      <text x="26" y="188">    [Hardware Error]: IPID: 0x0000000000000000, Syndrome: 0x0000000000000000</text>
+      <text x="26" y="207">    [Hardware Error]: Bank 25 is reserved.</text>
+      <text x="26" y="226">    [Hardware Error]: cache level: RESV, tx: INSN</text>
+      <text x="26" y="245"><tspan fill="#ffb84d">=== 2026-12-11 11:40:02 Ошибка шины PCIe (AER) [corrected]</tspan></text>
+      <text x="26" y="264">    pcieport 0000:00:01.2: AER: Correctable error message received from 0000:01:00.0</text>
+      <text x="26" y="283">    nvme 0000:01:00.0: PCIe Bus Error: severity=Correctable, type=Physical Layer, (Receiver ID)</text>
+      <text x="26" y="302">    nvme 0000:01:00.0:   device [1c5c:174a] error status/mask=00000001/0000e000</text>
+      <text x="26" y="321">    nvme 0000:01:00.0:    [ 0] RxErr                  (First)</text>
+      <text x="26" y="340"><tspan fill="#ffb84d">=== 2026-12-19 09:12:05 Ошибка памяти (EDAC) [corrected]</tspan></text>
+      <text x="26" y="359">    EDAC MC0: 1 CE Single-bit ECC on mc#0csrow#1</text>
+      <text x="26" y="378"><tspan fill="#ff6f7d">=== 2026-12-24 14:07:31 Ошибка от прошивки (APEI) [fatal]</tspan></text>
+      <text x="26" y="397">    {1}[Hardware Error]: Hardware error from APEI Generic Hardware Error Source: 0</text>
+      <text x="26" y="416">    {1}[Hardware Error]: event severity: fatal</text>
+      <text x="26" y="435">событий: 4</text>
+      <text x="26" y="464"><tspan fill="#5ee6a0">$</tspan> journalctl -u hw-error-notify -o cat -n 9</text>
+      <text x="26" y="483">событие aer (corrected): 4 строк — Telegram: <tspan fill="#5ee6a0">отправлено</tspan></text>
+      <text x="26" y="502">событие aer:corrected: 4 строк — <tspan fill="#ffb84d">отложено</tspan> (лимит, всего отложено 1)</text>
+      <text x="26" y="521">событие apei (fatal): 2 строк — Telegram: <tspan fill="#5ee6a0">отправлено</tspan></text>
+      <text x="26" y="540">событие aer (corrected): 4 строк — Telegram: <tspan fill="#5ee6a0">отправлено</tspan></text>
+      <text x="26" y="559">Telegram: попытка 1 не удалась (URLError)</text>
+      <text x="26" y="578">Telegram: попытка 2 не удалась (URLError)</text>
+      <text x="26" y="597">Telegram: попытка 3 не удалась (URLError)</text>
+      <text x="26" y="616">событие memory (fatal): 1 строк — Telegram: <tspan fill="#ff6f7d">НЕ отправлено</tspan>, в очереди (1), повтор раз в 5 мин</text>
+      <text x="26" y="635">очередь: <tspan fill="#5ee6a0">задержанное сообщение отправлено</tspan>, осталось 0</text>
+    </g>
+    <g><text x="26" y="654" fill="#5ee6a0">$</text><rect x="42" y="643" width="8" height="15" fill="#e6e1ff"/></g>
+  </g>
+</svg>

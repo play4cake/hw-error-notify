@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="873" viewBox="0 0 800 873">
+  <!-- Illustration: a Telegram chat with hardware errors; texts as built by build_message() of hw-error-notify 1.1.1 (in Russian), kernel lines from tests/, made-up host and time -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171333"/><stop offset="1" stop-color="#120f26"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2a2159"/><stop offset="1" stop-color="#1d1740"/>
+    </linearGradient>
+    <linearGradient id="av" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4aa8ff"/><stop offset="1" stop-color="#9a5be0"/>
+    </linearGradient>
+    <linearGradient id="bub" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2157"/><stop offset="1" stop-color="#231b4a"/>
+    </linearGradient>
+    <pattern id="dots" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="13" cy="13" r="1.1" fill="#b9a8ff" opacity="0.12"/>
+    </pattern>
+    <filter id="sh" x="-5%" y="-10%" width="110%" height="125%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect width="800" height="873" rx="16" fill="url(#bg)"/>
+  <rect y="64" width="800" height="793" fill="url(#dots)"/>
+  <g font-family="DejaVu Sans, Noto Sans, sans-serif">
+    <path d="M0 16 A16 16 0 0 1 16 0 H784 A16 16 0 0 1 800 16 V64 H0 Z" fill="url(#head)"/>
+    <rect y="63" width="800" height="1" fill="#3a3170"/>
+    <path d="M22 32 L30 24 M22 32 L30 40" stroke="#c8bdf2" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="62" cy="32" r="20" fill="url(#av)"/><g transform="translate(62 32)"><rect x="-6.5" y="-6.5" width="13" height="13" rx="2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M-3 -10 V-7 M3 -10 V-7 M-3 7 V10 M3 7 V10 M-10 -3 H-7 M-10 3 H-7 M7 -3 H10 M7 3 H10" stroke="#ffffff" stroke-width="1.8"/><path d="M-4 1 H-2 L0 -3.5 L1.5 3 L2.5 0 H4" fill="none" stroke="#ffe08a" stroke-width="1.5"/></g>
+    <text x="94" y="28" font-size="17" font-weight="bold" fill="#ffffff">Железо · ошибки</text>
+    <text x="94" y="49" font-size="13" fill="#a99be0">бот hw-error-notify</text>
+    <circle cx="726" cy="30" r="7" fill="none" stroke="#c8bdf2" stroke-width="2"/>
+    <path d="M731 35 L737 41" stroke="#c8bdf2" stroke-width="2.2" stroke-linecap="round"/>
+    <g fill="#c8bdf2"><circle cx="770" cy="24" r="2.2"/><circle cx="770" cy="32" r="2.2"/><circle cx="770" cy="40" r="2.2"/></g>
+    <rect x="353.615" y="76" width="92.7695" height="22" rx="11" fill="#231b4a" opacity="0.9"/>
+    <text x="400" y="91.5" font-size="12" text-anchor="middle" fill="#c8bdf2">Сегодня</text>
+    <rect x="72" y="106" width="704" height="154" rx="14" fill="url(#bub)" stroke="#3a3170" filter="url(#sh)"/>
+    <rect x="82" y="120" width="3.5" height="126" rx="1.75" fill="#ffb84d"/>
+    <circle cx="44" cy="242" r="16" fill="url(#av)"/><g transform="translate(44 242) scale(0.8)"><rect x="-6.5" y="-6.5" width="13" height="13" rx="2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M-3 -10 V-7 M3 -10 V-7 M-3 7 V10 M3 7 V10 M-10 -3 H-7 M-10 3 H-7 M7 -3 H10 M7 3 H10" stroke="#ffffff" stroke-width="1.8"/><path d="M-4 1 H-2 L0 -3.5 L1.5 3 L2.5 0 H4" fill="none" stroke="#ffe08a" stroke-width="1.5"/></g>
+    <text x="94" y="128" font-size="13" font-weight="bold" fill="#7cc4ff">hw-error bot</text>
+    <text x="94" y="153" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🟡</tspan> <tspan font-weight="bold" fill="#ffffff">Ошибка памяти (EDAC)</tspan> · исправленная</text>
+    <text x="94" y="175" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🕒</tspan> 28.12 09:12:05</text>
+    <rect x="94" y="185" width="668" height="33" rx="8" fill="#171233" stroke="#2f2763"/>
+    <text x="106" y="204" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">EDAC MC0: 1 CE Single-bit ECC on mc#0csrow#1</text>
+    <text x="94" y="244" font-size="15" fill="#f1eeff"><tspan font-style="italic" fill="#a99be0"><tspan font-family="Noto Color Emoji, sans-serif">🖥</tspan> workstation · hw-error-notify</tspan></text>
+    <text x="762" y="246" font-size="12" text-anchor="end" fill="#8f84c4"><tspan font-family="Noto Color Emoji, sans-serif">🔕</tspan> 09:12</text>
+    <rect x="72" y="272" width="704" height="230" rx="14" fill="url(#bub)" stroke="#3a3170" filter="url(#sh)"/>
+    <rect x="82" y="286" width="3.5" height="202" rx="1.75" fill="#ffb84d"/>
+    <circle cx="44" cy="484" r="16" fill="url(#av)"/><g transform="translate(44 484) scale(0.8)"><rect x="-6.5" y="-6.5" width="13" height="13" rx="2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M-3 -10 V-7 M3 -10 V-7 M-3 7 V10 M3 7 V10 M-10 -3 H-7 M-10 3 H-7 M7 -3 H10 M7 3 H10" stroke="#ffffff" stroke-width="1.8"/><path d="M-4 1 H-2 L0 -3.5 L1.5 3 L2.5 0 H4" fill="none" stroke="#ffe08a" stroke-width="1.5"/></g>
+    <text x="94" y="294" font-size="13" font-weight="bold" fill="#7cc4ff">hw-error bot</text>
+    <text x="94" y="319" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🟡</tspan> <tspan font-weight="bold" fill="#ffffff">Ошибка шины PCIe (AER)</tspan> · исправленная</text>
+    <text x="94" y="341" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🕒</tspan> 28.12 11:40:02</text>
+    <rect x="94" y="351" width="668" height="109" rx="8" fill="#171233" stroke="#2f2763"/>
+    <text x="106" y="370" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">pcieport 0000:00:01.2: AER: Correctable error message received from 0000:01:00.0</text>
+    <text x="106" y="389" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">nvme 0000:01:00.0: PCIe Bus Error: severity=Correctable, type=Physical Layer,</text>
+    <text x="106" y="408" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">(Receiver ID)</text>
+    <text x="106" y="427" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">nvme 0000:01:00.0:   device [1c5c:174a] error status/mask=00000001/0000e000</text>
+    <text x="106" y="446" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">nvme 0000:01:00.0:    [ 0] RxErr                  (First)</text>
+    <text x="94" y="486" font-size="15" fill="#f1eeff"><tspan font-style="italic" fill="#a99be0"><tspan font-family="Noto Color Emoji, sans-serif">🖥</tspan> workstation · hw-error-notify</tspan></text>
+    <text x="762" y="488" font-size="12" text-anchor="end" fill="#8f84c4"><tspan font-family="Noto Color Emoji, sans-serif">🔕</tspan> 11:40</text>
+    <rect x="72" y="514" width="704" height="173" rx="14" fill="url(#bub)" stroke="#3a3170" filter="url(#sh)"/>
+    <rect x="82" y="528" width="3.5" height="145" rx="1.75" fill="#ff6f7d"/>
+    <circle cx="44" cy="669" r="16" fill="url(#av)"/><g transform="translate(44 669) scale(0.8)"><rect x="-6.5" y="-6.5" width="13" height="13" rx="2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M-3 -10 V-7 M3 -10 V-7 M-3 7 V10 M3 7 V10 M-10 -3 H-7 M-10 3 H-7 M7 -3 H10 M7 3 H10" stroke="#ffffff" stroke-width="1.8"/><path d="M-4 1 H-2 L0 -3.5 L1.5 3 L2.5 0 H4" fill="none" stroke="#ffe08a" stroke-width="1.5"/></g>
+    <text x="94" y="536" font-size="13" font-weight="bold" fill="#7cc4ff">hw-error bot</text>
+    <text x="94" y="561" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🔴</tspan> <tspan font-weight="bold" fill="#ffffff">Ошибка от прошивки (APEI)</tspan> · неисправленная</text>
+    <text x="94" y="583" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🕒</tspan> 28.12 14:07:31</text>
+    <rect x="94" y="593" width="668" height="52" rx="8" fill="#171233" stroke="#2f2763"/>
+    <text x="106" y="612" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">{1}[Hardware Error]: Hardware error from APEI Generic Hardware Error Source: 0</text>
+    <text x="106" y="631" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">{1}[Hardware Error]: event severity: fatal</text>
+    <text x="94" y="671" font-size="15" fill="#f1eeff"><tspan font-style="italic" fill="#a99be0"><tspan font-family="Noto Color Emoji, sans-serif">🖥</tspan> workstation · hw-error-notify</tspan></text>
+    <text x="762" y="673" font-size="12" text-anchor="end" fill="#8f84c4">14:07</text>
+    <rect x="72" y="699" width="704" height="154" rx="14" fill="url(#bub)" stroke="#3a3170" filter="url(#sh)"/>
+    <rect x="82" y="713" width="3.5" height="126" rx="1.75" fill="#ff6f7d"/>
+    <circle cx="44" cy="835" r="16" fill="url(#av)"/><g transform="translate(44 835) scale(0.8)"><rect x="-6.5" y="-6.5" width="13" height="13" rx="2" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M-3 -10 V-7 M3 -10 V-7 M-3 7 V10 M3 7 V10 M-10 -3 H-7 M-10 3 H-7 M7 -3 H10 M7 3 H10" stroke="#ffffff" stroke-width="1.8"/><path d="M-4 1 H-2 L0 -3.5 L1.5 3 L2.5 0 H4" fill="none" stroke="#ffe08a" stroke-width="1.5"/></g>
+    <text x="94" y="721" font-size="13" font-weight="bold" fill="#7cc4ff">hw-error bot</text>
+    <text x="94" y="746" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🔴</tspan> <tspan font-weight="bold" fill="#ffffff">Повреждённая страница памяти</tspan> · неисправленная</text>
+    <text x="94" y="768" font-size="15" fill="#f1eeff"><tspan font-family="Noto Color Emoji, sans-serif">🕒</tspan> 28.12 16:20:44</text>
+    <rect x="94" y="778" width="668" height="33" rx="8" fill="#171233" stroke="#2f2763"/>
+    <text x="106" y="797" font-size="12.5" font-family="DejaVu Sans Mono, Noto Sans Mono, monospace" fill="#d9d2ff">Memory failure: 0x12345: recovery action for dirty LRU page: Recovered</text>
+    <text x="94" y="837" font-size="15" fill="#f1eeff"><tspan font-style="italic" fill="#a99be0"><tspan font-family="Noto Color Emoji, sans-serif">🖥</tspan> workstation · hw-error-notify</tspan></text>
+    <text x="762" y="839" font-size="12" text-anchor="end" fill="#8f84c4">16:20</text>
+  </g>
+</svg>

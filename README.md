@@ -1,13 +1,16 @@
-<p align="center"><a href="#english">🇬🇧 English</a> · <a href="#russian">🇷🇺 Русский</a></p>
+<p align="center"><img src="docs/banner.png" alt="hw-error-notify" width="100%"></p>
 
 <p align="center">
-  <a href="https://github.com/play4cake/hw-error-notify/actions/workflows/ci.yml"><img src="https://github.com/play4cake/hw-error-notify/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/kernel-MCE%20%C2%B7%20EDAC%20%C2%B7%20AER%20%C2%B7%20APEI-555?logo=linux&logoColor=white" alt="MCE EDAC AER APEI">
-  <img src="https://img.shields.io/badge/systemd-service-30D475?logo=linux&logoColor=white" alt="systemd service">
-  <img src="https://img.shields.io/badge/python-3.8+%20stdlib-3776AB?logo=python&logoColor=white" alt="Python 3.8+">
-  <img src="https://img.shields.io/badge/Telegram-alerts-26A5E4?logo=telegram&logoColor=white" alt="Telegram">
-  <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT">
+  <a href="https://github.com/play4cake/hw-error-notify/releases"><img src="https://img.shields.io/github/v/release/play4cake/hw-error-notify?style=flat-square&amp;color=7cc4ff&amp;labelColor=231b4a" alt="Release"></a>
+  <a href="https://github.com/play4cake/hw-error-notify/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/play4cake/hw-error-notify/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=231b4a" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/play4cake/hw-error-notify?style=flat-square&amp;color=a99be0&amp;labelColor=231b4a" alt="License: MIT"></a>
+  <img src="docs/badges/kernel-errors.svg" alt="MCE EDAC AER APEI">
+  <img src="docs/badges/systemd.svg" alt="systemd service">
+  <img src="docs/badges/python.svg" alt="Python 3.8+, standard library only">
+  <img src="docs/badges/telegram-alerts.svg" alt="Telegram alerts">
 </p>
+
+<p align="center"><a href="#english">🇬🇧 English</a> · <a href="#russian">🇷🇺 Русский</a></p>
 
 <a id="english"></a>
 
@@ -26,7 +29,11 @@ appear, so you don't find them weeks later by chance:
 Python 3.8+ (standard library only), systemd 247+ (Ubuntu 22.04+, Debian 12+, Fedora, Rocky/Alma 9+; `install`
 checks it). Tested on Ubuntu 26.04; CI runs the tests on Python 3.8 and on the runner's current Python.
 
+<p align="center"><img src="docs/messages-errors.png" alt="Telegram messages: a corrected memory error (EDAC) and a corrected PCIe error (AER) without sound, a fatal firmware error (APEI) and a bad memory page with sound" width="75%"><br><sub>Corrected errors come without sound (🔕), uncorrected ones with sound (messages are in Russian; example data)</sub></p>
+
 ## ⚙️ How it works
+
+<p align="center"><img src="docs/how-it-works.png" alt="How it works: kernel errors, systemd journal, matching, grouping into one event, severity, rate limit, optional alert gateway, Telegram, queue and state on disk" width="100%"></p>
 
 - One `journalctl -f -o json _TRANSPORT=kernel` process. Not `-k`: it implies `-b`, and lines written by the
   previous boot right before a crash matter too.
@@ -70,6 +77,8 @@ pointer. A fix was proposed upstream: ["x86/mce/amd: Don't poll unpopulated SMCA
 (November 2026, not merged yet at the time of writing). Such events
 are still sent, but **silently** and with a note "looks like a false kernel record". It's worth worrying if records
 with a non-zero IPID appear, or freezes and reboots.
+
+<p align="center"><img src="docs/messages-special.png" alt="Telegram messages: a likely false Zen 3 record with an explanation, a summary of 14 more PCIe events, a fatal error delivered late" width="75%"><br><sub>A likely false record, a summary after the rate limit, a message delayed by an outage (example data)</sub></p>
 
 ## 💬 Telegram
 
@@ -120,6 +129,8 @@ sudo ./install.sh selftest     # a test line into the kernel log → service →
 
 `install` refuses to go on without the bot file: otherwise systemd would not start the service.
 
+<p align="center"><img src="docs/terminal-install.svg" alt="Animated terminal: install.sh install, test, selftest and the log of the service" width="90%"><br><sub>Install, a test message, a self-test of the whole chain (output is in Russian). A still frame: <a href="docs/terminal-install.png">terminal-install.png</a></sub></p>
+
 ## 🧰 Commands
 
 ```bash
@@ -127,6 +138,8 @@ sudo hw-error-notify scan --since -30d   # events found in 30 days (sends nothin
 journalctl -u hw-error-notify            # what the service did
 sudo ./install.sh status | log
 ```
+
+<p align="center"><img src="docs/terminal-scan.png" alt="Terminal: scan shows four events of the last 30 days, the service log shows a held-back event and a message that waited in the queue" width="95%"><br><sub><code>scan</code> and the log of the service: the rate limit and the queue at work (example data)</sub></p>
 
 ## ✅ Tests
 
@@ -179,7 +192,11 @@ never goes to the log.
 Python 3.8+ (только стандартная библиотека), systemd 247+ (Ubuntu 22.04+, Debian 12+, Fedora, Rocky/Alma 9+;
 `install` это проверяет). Проверено на Ubuntu 26.04; CI гоняет тесты на Python 3.8 и текущем Python.
 
+<p align="center"><img src="docs/messages-errors.png" alt="Сообщения Telegram: исправленная ошибка памяти (EDAC) и исправленная ошибка PCIe (AER) без звука, фатальная ошибка от прошивки (APEI) и повреждённая страница памяти со звуком" width="75%"><br><sub>Исправленные ошибки приходят без звука (🔕), неисправленные — со звуком (данные вымышленные)</sub></p>
+
 ## ⚙️ Как работает
+
+<p align="center"><img src="docs/how-it-works.png" alt="Как работает: ошибки ядра, журнал systemd, отбор строк, сборка в одно событие, тяжесть, лимит, необязательный шлюз алертов, Telegram, очередь и состояние на диске" width="100%"><br><sub>Схема (подписи на английском)</sub></p>
 
 - Один процесс `journalctl -f -o json _TRANSPORT=kernel`. Не `-k`: он включает `-b`, а строки прошлой загрузки,
   записанные прямо перед сбоем, тоже нужны.
@@ -213,6 +230,8 @@ Python 3.8+ (только стандартная библиотека), systemd 
 Такие события тоже присылаются, но **без звука** и с пометкой
 «похоже на ложную запись ядра». Тревожно — если появятся записи с ненулевым IPID, зависания или перезагрузки.
 
+<p align="center"><img src="docs/messages-special.png" alt="Сообщения Telegram: похожая на ложную запись Zen 3 с пояснением, сводка о ещё 14 событиях PCIe, фатальная ошибка, доставленная с задержкой" width="75%"><br><sub>Похоже на ложную запись, сводка после лимита, задержанное сообщение (данные вымышленные)</sub></p>
+
 ## 💬 Telegram
 
 Бот и чат — из `/etc/container-notify.env` (формат [container-notify](https://github.com/play4cake/container-notify)),
@@ -237,6 +256,10 @@ sudo hw-error-notify scan --since -30d   # события за 30 дней (ни
 journalctl -u hw-error-notify            # ход работы службы
 sudo ./install.sh uninstall              # откат (курсор и очередь остаются в /var/lib/private/hw-error-notify)
 ```
+
+<p align="center"><img src="docs/terminal-install.svg" alt="Анимированный терминал: install.sh install, test, selftest и журнал службы" width="90%"><br><sub>Установка, проверочное сообщение, самопроверка всей цепочки. Статичный кадр: <a href="docs/terminal-install.png">terminal-install.png</a></sub></p>
+
+<p align="center"><img src="docs/terminal-scan.png" alt="Терминал: scan показывает четыре события за 30 дней, в журнале службы — отложенное лимитом событие и сообщение, которое ждало в очереди" width="95%"><br><sub><code>scan</code> и журнал службы: работа лимита и очереди (данные вымышленные)</sub></p>
 
 ## ✅ Тесты
 
