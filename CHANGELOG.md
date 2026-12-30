@@ -3,6 +3,7 @@
 ## Unreleased
 
 - README: a banner, pictures (Telegram messages, terminals, diagram) and one row of badges; no code changes.
+- README: the English and Russian parts now match, comments moved out of the code blocks. No code changes.
 
 ## 1.1.1 — 2026-12-28
 
