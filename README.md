@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/banner.png" alt="hw-error-notify" width="100%"></p>
 
+<p align="center"><a href="#english">🇬🇧 English</a> · <a href="#russian">🇷🇺 Русский</a></p>
+
 <p align="center">
   <a href="https://github.com/play4cake/hw-error-notify/releases"><img src="https://img.shields.io/github/v/release/play4cake/hw-error-notify?style=flat-square&amp;color=7cc4ff&amp;labelColor=231b4a" alt="Release"></a>
   <a href="https://github.com/play4cake/hw-error-notify/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/play4cake/hw-error-notify/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=231b4a" alt="CI"></a>
@@ -10,7 +12,21 @@
   <img src="docs/badges/telegram-alerts.svg" alt="Telegram alerts">
 </p>
 
-<p align="center"><a href="#english">🇬🇧 English</a> · <a href="#russian">🇷🇺 Русский</a></p>
+<a id="contents"></a>
+
+## 📖 Contents · Содержание
+
+| 🇬🇧 English | 🇷🇺 Русский |
+| --- | --- |
+| [⚙️ How it works](#en-how) | [⚙️ Как работает](#ru-how) |
+| [💬 Telegram](#en-telegram) | [💬 Telegram](#ru-telegram) |
+| [📁 Files](#en-files) | [📁 Файлы](#ru-files) |
+| [🚀 Install](#en-install) | [🚀 Установка](#ru-install) |
+| [🧰 Commands](#en-commands) | [🧰 Команды](#ru-commands) |
+| [✅ Tests](#en-tests) | [✅ Тесты](#ru-tests) |
+| [↩️ Undo](#en-undo) | [↩️ Откат](#ru-undo) |
+| [🔒 Safety](#en-safety) | [🔒 Безопасность](#ru-safety) |
+| [📄 License](#en-license) | [📄 Лицензия](#ru-license) |
 
 <a id="english"></a>
 
@@ -31,6 +47,7 @@ checks it). Tested on Ubuntu 26.04; CI runs the tests on Python 3.8 and on the r
 
 <p align="center"><img src="docs/messages-errors.png" alt="Telegram messages: a corrected memory error (EDAC) and a corrected PCIe error (AER) without sound, a fatal firmware error (APEI) and a bad memory page with sound" width="75%"><br><sub>Corrected errors come without sound (🔕), uncorrected ones with sound (messages are in Russian; example data)</sub></p>
 
+<a id="en-how"></a>
 ## ⚙️ How it works
 
 <p align="center"><img src="docs/how-it-works.png" alt="How it works: kernel errors, systemd journal, matching, grouping into one event, severity, rate limit, optional alert gateway, Telegram, queue and state on disk" width="100%"></p>
@@ -83,6 +100,7 @@ records with a non-zero IPID appear, or freezes and reboots.
 
 <p align="center"><img src="docs/messages-special.png" alt="Telegram messages: a likely false Zen 3 record with an explanation, a summary of 14 more PCIe events, a fatal error delivered late" width="75%"><br><sub>A likely false record, a summary after the rate limit, a message delayed by an outage (example data)</sub></p>
 
+<a id="en-telegram"></a>
 ## 💬 Telegram
 
 The bot and chat come from `/etc/container-notify.env` (the format of
@@ -123,6 +141,7 @@ The gateway adds its own footer. If it rejects the request or the key, the messa
 Without the file nothing changes. This needs systemd 250+ (the fallback credential `SetCredential=visord.env:#`); on
 older systemd `install.sh` leaves these lines out.
 
+<a id="en-files"></a>
 ## 📁 Files
 
 | File | What |
@@ -133,6 +152,7 @@ older systemd `install.sh` leaves these lines out.
 | `deploy.sh` | from your workstation over ssh: `./deploy.sh root@host… <command>` |
 | `tests/test_hw_error_notify.py` | tests with stub journalctl and Telegram |
 
+<a id="en-install"></a>
 ## 🚀 Install
 
 Install and start the service:
@@ -161,6 +181,7 @@ Or install it on several machines over ssh:
 
 <p align="center"><img src="docs/terminal-install.svg" alt="Animated terminal: install.sh install, test, selftest and the log of the service" width="90%"><br><sub>Install, a test message, a self-test of the whole chain (output is in Russian). A still frame: <a href="docs/terminal-install.png">terminal-install.png</a></sub></p>
 
+<a id="en-commands"></a>
 ## 🧰 Commands
 
 Events found in the last 30 days. Nothing is sent, the rate limit and the queue are not used:
@@ -184,6 +205,7 @@ sudo ./install.sh log
 
 <p align="center"><img src="docs/terminal-scan.png" alt="Terminal: scan shows four events of the last 30 days, the service log shows a held-back event and a message that waited in the queue" width="95%"><br><sub><code>scan</code> and the log of the service: the rate limit and the queue at work (example data)</sub></p>
 
+<a id="en-tests"></a>
 ## ✅ Tests
 
 ```bash
@@ -206,6 +228,7 @@ Telegram is a local HTTP stub. They check:
 
 CI runs them on Python 3.8 and the current Python, plus ShellCheck.
 
+<a id="en-undo"></a>
 ## ↩️ Undo
 
 ```bash
@@ -214,11 +237,13 @@ sudo ./install.sh uninstall
 
 The cursor and queue stay in `/var/lib/private/hw-error-notify` (remove by hand if not needed).
 
+<a id="en-safety"></a>
 ## 🔒 Safety
 
 See [SECURITY.md](SECURITY.md): an unprivileged `DynamicUser`, read-only journal access, strict sandbox, the token
 never goes to the log.
 
+<a id="en-license"></a>
 ## 📄 License
 
 [MIT](LICENSE)
@@ -244,6 +269,7 @@ Python 3.8+ (только стандартная библиотека), systemd 
 
 <p align="center"><img src="docs/messages-errors.png" alt="Сообщения Telegram: исправленная ошибка памяти (EDAC) и исправленная ошибка PCIe (AER) без звука, фатальная ошибка от прошивки (APEI) и повреждённая страница памяти со звуком" width="75%"><br><sub>Исправленные ошибки приходят без звука (🔕), неисправленные со звуком (данные вымышленные)</sub></p>
 
+<a id="ru-how"></a>
 ## ⚙️ Как работает
 
 <p align="center"><img src="docs/how-it-works.png" alt="Как работает: ошибки ядра, журнал systemd, отбор строк, сборка в одно событие, тяжесть, лимит, необязательный шлюз алертов, Telegram, очередь и состояние на диске" width="100%"></p>
@@ -295,6 +321,7 @@ Python 3.8+ (только стандартная библиотека), systemd 
 
 <p align="center"><img src="docs/messages-special.png" alt="Сообщения Telegram: похожая на ложную запись Zen 3 с пояснением, сводка о ещё 14 событиях PCIe, фатальная ошибка, доставленная с задержкой" width="75%"><br><sub>Похоже на ложную запись, сводка после лимита, задержанное сообщение (данные вымышленные)</sub></p>
 
+<a id="ru-telegram"></a>
 ## 💬 Telegram
 
 Бот и чат берутся из `/etc/container-notify.env` (формат
@@ -334,6 +361,7 @@ TV_FALLBACK_AFTER=600
 Если файла нет, ничего не меняется. Нужен systemd 250+ (запасное значение `SetCredential=visord.env:#`); на более
 старом `install.sh` эти строки не ставит.
 
+<a id="ru-files"></a>
 ## 📁 Файлы
 
 | Файл | Что это |
@@ -344,6 +372,7 @@ TV_FALLBACK_AFTER=600
 | `deploy.sh` | с вашего компьютера по ssh: `./deploy.sh root@host… <команда>` |
 | `tests/test_hw_error_notify.py` | тесты с поддельными journalctl и Telegram |
 
+<a id="ru-install"></a>
 ## 🚀 Установка
 
 Установить и запустить службу:
@@ -372,6 +401,7 @@ sudo ./install.sh selftest
 
 <p align="center"><img src="docs/terminal-install.svg" alt="Анимированный терминал: install.sh install, test, selftest и журнал службы" width="90%"><br><sub>Установка, проверочное сообщение, самопроверка всей цепочки. Статичный кадр: <a href="docs/terminal-install.png">terminal-install.png</a></sub></p>
 
+<a id="ru-commands"></a>
 ## 🧰 Команды
 
 События за последние 30 дней. Ничего не отправляется, лимит и очередь не участвуют:
@@ -395,6 +425,7 @@ sudo ./install.sh log
 
 <p align="center"><img src="docs/terminal-scan.png" alt="Терминал: scan показывает четыре события за 30 дней, в журнале службы отложенное лимитом событие и сообщение, которое ждало в очереди" width="95%"><br><sub><code>scan</code> и журнал службы: работа лимита и очереди (данные вымышленные)</sub></p>
 
+<a id="ru-tests"></a>
 ## ✅ Тесты
 
 ```bash
@@ -417,6 +448,7 @@ python3 -X dev -m unittest discover -s tests -v
 
 CI запускает их на Python 3.8 и текущем Python, плюс ShellCheck.
 
+<a id="ru-undo"></a>
 ## ↩️ Откат
 
 ```bash
@@ -425,11 +457,13 @@ sudo ./install.sh uninstall
 
 Курсор и очередь остаются в `/var/lib/private/hw-error-notify` (удалите вручную, если не нужны).
 
+<a id="ru-safety"></a>
 ## 🔒 Безопасность
 
 См. [SECURITY.md](SECURITY.md): `DynamicUser` без прав, журнал только на чтение, строгая песочница, токен не попадает в
 журнал.
 
+<a id="ru-license"></a>
 ## 📄 Лицензия
 
 [MIT](LICENSE)
