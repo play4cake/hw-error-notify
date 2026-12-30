@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-# Тесты hw-error-notify: разбор строк ядра, сборка событий, сообщения, лимит, файл бота, отправка в заглушку
-# Telegram (локальный HTTP-сервер) и полный прогон «watch» с поддельным journalctl. Настоящие журнал, /dev/kmsg
-# и Telegram не трогаются. Запуск: python3 -m unittest discover -s tests -v (из корня репо).
+# EN: Tests of hw-error-notify: parsing kernel lines, grouping events, messages, the limit, the bot file, sending to
+#   a Telegram stub (local HTTP server) and a full "watch" run with a fake journalctl. The real journal, /dev/kmsg
+#   and Telegram are not touched. Run: python3 -m unittest discover -s tests -v (from the repo root).
+# RU: Тесты hw-error-notify: разбор строк ядра, сборка событий, сообщения, лимит, файл бота, отправка в заглушку
+#   Telegram (локальный HTTP-сервер) и полный прогон «watch» с поддельным journalctl. Настоящие журнал, /dev/kmsg
+#   и Telegram не трогаются. Запуск: python3 -m unittest discover -s tests -v (из корня репо).
 import http.server
 import importlib.machinery
 import importlib.util
@@ -29,12 +32,15 @@ def load():
     return mod
 
 
-# 1.1.0: настоящий файл клиента визора на машине с тестами не читаем (иначе тест мог бы слать в живой визор)
+# EN: 1.1.0: do not read the real visor client file on the test machine (or a test could send to a live visor)
+# RU: 1.1.0: настоящий файл клиента визора на машине с тестами не читаем (иначе тест мог бы слать в живой визор)
 os.environ["HWERR_VISOR_ENV"] = "/nonexistent/telegram-visord.env"
 H = load()
 
-# Запись с AMD Zen 3, ядро 7.0 (2026-12-27): ложный MCE из пустого банка на CPU1 (значение STATUS — выдуманное,
-# в настоящей записи там был адрес из памяти ядра).
+# EN: A record from AMD Zen 3, kernel 7.0: a false MCE from an empty bank on CPU1 (the STATUS value is made up,
+#   the real record had a kernel memory address there).
+# RU: Запись с AMD Zen 3, ядро 7.0: ложный MCE из пустого банка на CPU1 (значение STATUS выдуманное,
+#   в настоящей записи там был адрес из памяти ядра).
 AMD_BOGUS = [
     "mce: [Hardware Error]: Machine check events logged",
     "[Hardware Error]: System Fatal error.",
@@ -78,7 +84,9 @@ BOOT_NOISE = [
 
 
 class Base(unittest.TestCase):
-    """Временные папки удаляются после теста; TG_API, TG_RETRY_S, STATE_DIR модуля восстанавливаются."""
+    """EN: Temporary folders are removed after the test; TG_API, TG_RETRY_S, STATE_DIR of the module are restored.
+    RU: Временные папки удаляются после теста; TG_API, TG_RETRY_S, STATE_DIR модуля восстанавливаются.
+    """
 
     def setUp(self):
         saved = (H.TG_API, H.TG_RETRY_S, H.STATE_DIR)
@@ -139,8 +147,12 @@ class TestGroups(Base):
             entries(AER, t0=2010) + entries(GHES, t0=2100)
         gs = list(H.iter_groups(e))
         self.assertEqual([g.cat for g in gs], ["mce", "aer", "apei"])
-        self.assertEqual(len(gs[0].lines), len(AMD_BOGUS) - 1)   # пустая строка — не часть события
-        self.assertEqual(len(gs[1].lines), 4)                    # строки AER-подробностей вошли (CONT)
+        # EN: an empty line is not a part of the event
+        # RU: пустая строка не часть события
+        self.assertEqual(len(gs[0].lines), len(AMD_BOGUS) - 1)
+        # EN: AER detail lines are included (CONT)
+        # RU: строки AER-подробностей вошли (CONT)
+        self.assertEqual(len(gs[1].lines), 4)
 
     def test_cont_lines_alone_ignored(self):
         self.assertEqual(list(H.iter_groups(entries(AER[1:]))), [])
@@ -191,10 +203,12 @@ class TestEnv(Base):
 
     def test_owner_check(self):
         self.write("TG_BOT_TOKEN=123:abc\nTG_CHAT_ID=-1\n")
-        if os.getuid() != 0:   # файл не root — отказ
+        if os.getuid() != 0:   # the file is not root's: refuse · файл не root: отказ
             self.assertIsNone(H.load_notify_env(self.p))
         self.write("TG_BOT_TOKEN=123:abc\nTG_CHAT_ID=-1\n", 0o622)
-        self.assertIsNone(H.load_notify_env(self.p))   # пишут другие — отказ даже у root
+        # EN: others can write: refuse even for root
+        # RU: пишут другие: отказ даже у root
+        self.assertIsNone(H.load_notify_env(self.p))
 
     def test_validation(self):
         self.write("TG_BOT_TOKEN=bad token\nTG_CHAT_ID=-1\n")
@@ -217,10 +231,13 @@ class TestEnv(Base):
 
 
 class Stub:
-    """Заглушка Telegram: принимает POST /bot<токен>/sendMessage, запоминает (путь, поля)."""
+    """EN: Telegram stub: accepts POST /bot<token>/sendMessage, remembers (path, fields).
+    RU: Заглушка Telegram: принимает POST /bot<токен>/sendMessage, запоминает (путь, поля).
+    """
 
     def __init__(self, fail_first=0, replies=None):
-        # replies: [(код, тело)] на первые запросы (код None — не HTTP вообще); дальше 200
+        # EN: replies: [(code, body)] for the first requests (code None: not HTTP at all); then 200
+        # RU: replies: [(код, тело)] на первые запросы (код None: не HTTP вообще); дальше 200
         self.got, self.tried = [], []
         self.replies = list(replies or []) or [(502, b"<html>bad gateway</html>")] * fail_first
         stub = self
@@ -272,24 +289,28 @@ class TestTelegram(Base):
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher({"token": "1:a", "chat": "-1", "thread": "", "host": "pc"})
             t = time.time()
-            for k in range(3):                       # три события AER подряд
+            for k in range(3):                       # three AER events in a row · три события AER подряд
                 for cur, ts, msg in entries(AER, t0=t + k * 10, cur0=k * 10):
                     w.feed(cur, ts, msg)
                 w.flush()
-            self.assertEqual(len(stub.got), 1)       # первое ушло, два отложены
+            self.assertEqual(len(stub.got), 1)       # the first is sent, two are held · первое ушло, два отложены
             self.assertEqual(w.suppressed["aer:corrected"][0], 2)
-            w.last_sent["aer:corrected"] -= H.RATE_S + 1      # прошло 10 минут
+            w.last_sent["aer:corrected"] -= H.RATE_S + 1      # 10 minutes have passed · прошло 10 минут
             w.tick()
             self.assertEqual(len(stub.got), 2)
             self.assertIn("+ ещё 1 таких же", stub.got[1][1]["text"])
-            self.assertEqual(stub.got[1][1]["disable_notification"], "true")   # исправленные — без звука
+            # EN: corrected: silent
+            # RU: исправленные: без звука
+            self.assertEqual(stub.got[1][1]["disable_notification"], "true")
         finally:
             stub.close()
 
 
 class TestQueue(Base):
     def test_queue_when_offline_then_delivered(self):
-        stub = Stub(fail_first=3)                     # 3 отказа = одна неудачная отправка (3 попытки)
+        # EN: 3 failures = one failed send (3 attempts)
+        # RU: 3 отказа = одна неудачная отправка (3 попытки)
+        stub = Stub(fail_first=3)
         try:
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             cfg = {"token": "1:a", "chat": "-1", "thread": "", "host": "pc"}
@@ -299,13 +320,13 @@ class TestQueue(Base):
             w.flush()
             self.assertEqual(len(w.queue), 1)
             self.assertEqual(stub.got, [])
-            w2 = H.Watcher(cfg)                         # очередь пережила перезапуск
+            w2 = H.Watcher(cfg)                         # the queue survived a restart · очередь пережила перезапуск
             self.assertEqual(len(w2.queue), 1)
             w2.retry_queue(force=True)
             self.assertEqual(w2.queue, [])
             f = stub.got[0][1]
             self.assertIn("задержано", f["text"])
-            self.assertEqual(f["disable_notification"], "false")   # fatal — по-прежнему громко
+            self.assertEqual(f["disable_notification"], "false")   # fatal is still loud · fatal по-прежнему громко
             self.assertEqual(H.Watcher(cfg).queue, [])
         finally:
             stub.close()
@@ -321,14 +342,16 @@ class TestQueue(Base):
         self.assertEqual(H.load_notify_env(p, check_owner=False)["api"], H.TG_API)
 
 
-# --- 1.0.1: исправления после проверки перед публикацией (2026-12-27) ------------------------------------------
-AER_NEW = [   # формат нынешних ядер: «Correctable», а не «Corrected»
+# --- 1.0.1: fixes after the pre-release check · исправления после проверки перед публикацией ---
+AER_NEW = [  # current kernels: "Correctable", not "Corrected" · формат нынешних ядер: «Correctable», а не «Corrected»
     "pcieport 0000:00:01.2: AER: Correctable error message received from 0000:01:00.0",
     "nvme 0000:01:00.0: PCIe Bus Error: severity=Correctable, type=Physical Layer, (Receiver ID)",
     "nvme 0000:01:00.0:   device [1c5c:174a] error status/mask=00000001/0000e000",
     "nvme 0000:01:00.0:    [ 0] RxErr                  (First)",
 ]
-FORGED = [   # строки ядра с именем процесса или файла — их может подделать любой пользователь
+# EN: kernel lines with a process or file name: any user can fake them
+# RU: строки ядра с именем процесса или файла: их может подделать любой пользователь
+FORGED = [
     "Memory failure:[4242]: segfault at 0 ip 0000000000401000 sp 00007ffc00000000 error 4 in a.out[401000+1000]",
     "EDAC MC0: 1 CE[4242]: segfault at 0 ip 0000000000401000 sp 00007ffc00000000 error 4 in x[401000+1000]",
     "EDAC MC0: 1 CE  (4242) used greatest stack depth: 10000 bytes left",
@@ -346,7 +369,9 @@ def tg_reply(code, desc="", **params):
 
 
 class VisorStub:
-    """Заглушка визора: POST /v1/send (JSON, Bearer), отвечает кодом code; запоминает (заголовок, тело)."""
+    """EN: Visor stub: POST /v1/send (JSON, Bearer), replies with the given code; remembers (header, body).
+    RU: Заглушка визора: POST /v1/send (JSON, Bearer), отвечает кодом code; запоминает (заголовок, тело).
+    """
 
     def __init__(self, code=202):
         self.code, self.got = code, []
@@ -373,7 +398,9 @@ class VisorStub:
 
 
 class TestVisor(Base):
-    """1.1.0: отправка через визор telegram-visord-notify и запасной путь напрямую."""
+    """EN: 1.1.0: sending through the telegram-visord-notify visor and the direct fallback path.
+    RU: 1.1.0: отправка через визор telegram-visord-notify и запасной путь напрямую.
+    """
 
     def cfg(self, url, fallback=600):
         return {"token": "1:a", "chat": "-1", "thread": "", "host": "pc",
@@ -387,11 +414,11 @@ class TestVisor(Base):
             for cur, ts, msg in entries(GHES, t0=time.time()):
                 w.feed(cur, ts, msg)
             w.flush()
-            self.assertEqual(tg.tried, [])                    # напрямую не слали
+            self.assertEqual(tg.tried, [])                    # nothing was sent directly · напрямую не слали
             auth, body = vs.got[0]
             self.assertEqual(auth, "Bearer " + "k" * 20)
             self.assertEqual((body["service"], body["level"], body["silent"]), ("hw-error-notify", "crit", False))
-            self.assertNotIn("🖥", body["text"])               # подпись ставит визор
+            self.assertNotIn("🖥", body["text"])               # the visor adds the footer · подпись ставит визор
             self.assertEqual(w.queue, [])
         finally:
             tg.close()
@@ -403,7 +430,7 @@ class TestVisor(Base):
             H.TG_API, H.TG_RETRY_S = tg.url, 0
             self.assertEqual(H.deliver(self.cfg(vs.url), "x\n<i>🖥 pc · hw-error-notify</i>", False), H.SENT)
             self.assertEqual(len(vs.got), 1)
-            self.assertIn("🖥 pc", tg.got[0][1]["text"])        # напрямую — со своей подписью
+            self.assertIn("🖥 pc", tg.got[0][1]["text"])  # directly: with its own footer · напрямую: со своей подписью
         finally:
             tg.close()
             vs.close()
@@ -412,14 +439,18 @@ class TestVisor(Base):
         tg = Stub()
         try:
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = tg.url, 0, self.tmpdir()
-            dead = "http://127.0.0.1:9"                       # порт discard — соединение отвергнуто
+            dead = "http://127.0.0.1:9"  # discard port: connection refused · порт discard: соединение отвергнуто
             w = H.Watcher(self.cfg(dead))
             for cur, ts, msg in entries(GHES, t0=time.time()):
                 w.feed(cur, ts, msg)
             w.flush()
-            self.assertEqual(len(w.queue), 1)                 # визор недоступен — ждёт в своей очереди
+            # EN: visor unavailable: waits in own queue
+            # RU: визор недоступен: ждёт в своей очереди
+            self.assertEqual(len(w.queue), 1)
             w.retry_queue(force=True)
-            self.assertEqual((len(w.queue), tg.tried), (1, []))   # 10 минут ещё не прошло
+            # EN: 10 minutes have not passed yet
+            # RU: 10 минут ещё не прошло
+            self.assertEqual((len(w.queue), tg.tried), (1, []))
             w.queue[0]["ts"] -= 601
             w.retry_queue(force=True)
             self.assertEqual(w.queue, [])
@@ -446,7 +477,9 @@ class TestVisor(Base):
             w.queue = [{"text": "old\n<i>🖥 pc · hw-error-notify</i>", "loud": False, "ts": 1000.0}]
             w.retry_queue(force=True)
             body = vs.got[0][1]
-            self.assertEqual((body["ts"], body["text"]), (1000.0, "old"))   # «задержано» допишет визор
+            # EN: the visor will add "delayed"
+            # RU: «задержано» допишет визор
+            self.assertEqual((body["ts"], body["text"]), (1000.0, "old"))
             self.assertEqual(w.queue, [])
         finally:
             vs.close()
@@ -455,9 +488,13 @@ class TestVisor(Base):
         d = self.tmpdir()
         p = os.path.join(d, "v.env")
         open(p, "w").close()
-        self.assertIsNone(H.load_visor_env(p, check_owner=False))          # пустой (SetCredential) — нет визора
+        # EN: empty (SetCredential): no visor
+        # RU: пустой (SetCredential): нет визора
+        self.assertIsNone(H.load_visor_env(p, check_owner=False))
         with open(p, "w") as f:
-            f.write("#")                                                    # 1.1.1: запасное SetCredential=visord.env:#
+            # EN: 1.1.1: fallback SetCredential=visord.env:#
+            # RU: 1.1.1: запасное SetCredential=visord.env:#
+            f.write("#")
         self.assertIsNone(H.load_visor_env(p, check_owner=False))
         with open(p, "w") as f:
             f.write("TV_URL=https://alerts.example.org\nTV_TOKEN=" + "a" * 43 + "\nTV_FALLBACK_AFTER=0\n")
@@ -482,7 +519,7 @@ class TestHardening(Base):
         self.assertEqual(len(gs), 1)
         self.assertEqual(len(gs[0].lines), 4)
         self.assertEqual(H.severity(gs[0].lines), "corrected")
-        self.assertFalse(H.build_message(gs[0], "pc")[1])   # исправленная — без звука
+        self.assertFalse(H.build_message(gs[0], "pc")[1])   # corrected: silent · исправленная: без звука
         self.assertEqual(H.severity(["pcieport 0000:00:01.2: AER: Multiple Correctable error message received"]),
                          "corrected")
 
@@ -500,7 +537,7 @@ class TestHardening(Base):
     def test_long_lines_fit_telegram(self):
         g = next(H.iter_groups(entries([EDAC_LONG] * 25)))
         text, _ = H.build_message(g, "pc", suppressed=3, since_ts=1000)
-        self.assertLess(len(text) + 100, 4096)   # + пометка «задержано» из очереди
+        self.assertLess(len(text) + 100, 4096)  # + the "delayed" mark from the queue · + пометка «задержано» из очереди
         self.assertIn("… и ещё", text)
 
     def test_selftest_not_merged(self):
@@ -532,7 +569,7 @@ class TestHardening(Base):
                     w.feed(cur, ts, msg)
                 w.flush()
             self.assertEqual(len(stub.got), 1)
-            w2 = H.Watcher(CFG)                       # служба упала и перезапустилась
+            w2 = H.Watcher(CFG)  # the service crashed and restarted · служба упала и перезапустилась
             self.assertEqual(w2.suppressed["aer:corrected"][0], 1)
             w2.tick()
             self.assertEqual(len(stub.got), 2)
@@ -547,10 +584,10 @@ class TestHardening(Base):
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher(CFG)
             w.send(next(H.iter_groups(entries(GHES))))
-            self.assertEqual((w.queue, stub.got), ([], []))     # 400 — не в очередь
+            self.assertEqual((w.queue, stub.got), ([], []))     # 400: not queued · 400: не в очередь
             w.queue = [{"text": "старое", "loud": True, "ts": time.time()},
                        {"text": "новое", "loud": True, "ts": time.time()}]
-            w.retry_queue(force=True)                            # 413 на первое — убрано, второе ушло
+            w.retry_queue(force=True)  # 413 on the first: removed, second sent · 413 на первое: убрано, второе ушло
             self.assertEqual(w.queue, [])
             self.assertEqual(len(stub.got), 1)
             self.assertTrue(stub.got[0][1]["text"].startswith("новое"))
@@ -558,7 +595,8 @@ class TestHardening(Base):
             stub.close()
 
     def test_broken_bot_keeps_queue(self):
-        # бот сломан (401/403/404, 400 «chat not found»): сообщение ждёт, очередь не стирается; одна попытка
+        # EN: the bot is broken (401/403/404, 400 "chat not found"): the message waits, the queue stays; one attempt
+        # RU: бот сломан (401/403/404, 400 «chat not found»): сообщение ждёт, очередь не стирается; одна попытка
         stub = Stub(replies=[tg_reply(401, "Unauthorized"), tg_reply(404, "Not Found"),
                              tg_reply(400, "Bad Request: chat not found"),
                              tg_reply(400, "Bad Request: message thread not found")])
@@ -566,13 +604,17 @@ class TestHardening(Base):
             H.TG_API, H.TG_RETRY_S, H.STATE_DIR = stub.url, 0, self.tmpdir()
             w = H.Watcher(CFG)
             w.queue = [{"text": f"старое {i}", "loud": False, "ts": time.time()} for i in range(2)]
-            w.send(next(H.iter_groups(entries(GHES))))          # очередь не пуста — встаёт третьим без попытки
+            # EN: queue not empty: third, no attempt
+            # RU: очередь не пуста: встаёт третьим без попытки
+            w.send(next(H.iter_groups(entries(GHES))))
             self.assertEqual((len(w.queue), len(stub.tried)), (3, 0))
-            for k in range(1, 5):                                # 401, 404, chat not found, thread not found
+            # EN: replies in turn: 401, 404, chat not found, thread not found
+            # RU: ответы по очереди: 401, 404, chat not found, thread not found
+            for k in range(1, 5):
                 w.retry_queue(force=True)
                 self.assertEqual((len(w.queue), len(stub.tried)), (3, k))
-            self.assertEqual(len(H.Watcher(CFG).queue), 3)     # и на диске тоже
-            w.retry_queue(force=True)                            # починили
+            self.assertEqual(len(H.Watcher(CFG).queue), 3)     # and on disk too · и на диске тоже
+            w.retry_queue(force=True)                            # fixed · починили
             self.assertEqual(w.queue, [])
             self.assertEqual([f["disable_notification"] for _, f in stub.got], ["true", "true", "false"])
             self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.SENT)
@@ -590,10 +632,14 @@ class TestHardening(Base):
             H.TG_API, H.TG_RETRY_S = stub.url, 0
             t = time.monotonic()
             self.assertEqual(H.tg_send(CFG, "x", False, attempts=2), H.SENT)
-            self.assertGreaterEqual(time.monotonic() - t, 0.9)   # ждал retry_after
+            self.assertGreaterEqual(time.monotonic() - t, 0.9)   # waited for retry_after · ждал retry_after
             H.TG_API = bad.url
-            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)   # не Bot API — повторить
-            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)   # не HTTP — без падения
+            # EN: not Bot API: retry
+            # RU: не Bot API: повторить
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)
+            # EN: not HTTP: no crash
+            # RU: не HTTP: без падения
+            self.assertEqual(H.tg_send(CFG, "x", False, attempts=1), H.RETRY)
         finally:
             stub.close()
             bad.close()
@@ -639,7 +685,9 @@ class TestWatchEndToEnd(Base):
         now_us = int(time.time() * 1e6)
         with open(lines, "w") as f:
             for i, ln in enumerate(BOOT_NOISE + AMD_BOGUS + [H.SELFTEST_TEXT]):
-                gap = 10_000_000 if ln == H.SELFTEST_TEXT else 0   # самопроверка — отдельным событием
+                # EN: self-test is a separate event
+                # RU: самопроверка: отдельным событием
+                gap = 10_000_000 if ln == H.SELFTEST_TEXT else 0
                 f.write(json.dumps({"__CURSOR": f"s=x;i={i}", "__REALTIME_TIMESTAMP": str(now_us + i * 1000 + gap),
                                     "MESSAGE": ln}) + "\n")
         cred = os.path.join(d, "cred")
@@ -653,7 +701,9 @@ class TestWatchEndToEnd(Base):
         try:
             p = subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, text=True,
                                timeout=60, check=False)
-            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)   # journalctl закончился → код 1 (перезапуск)
+            # EN: journalctl ended → code 1 (restart)
+            # RU: journalctl закончился → код 1 (перезапуск)
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
             texts = [f["text"] for _, f in stub.got]
             self.assertEqual(len(texts), 2, p.stdout)
             self.assertIn("ложную запись ядра", texts[0])
@@ -661,7 +711,8 @@ class TestWatchEndToEnd(Base):
             self.assertTrue(all(f["chat_id"] == "-42" for _, f in stub.got))
             with open(os.path.join(d, "state", "cursor")) as f:
                 self.assertEqual(f.read().strip(), f"s=x;i={len(BOOT_NOISE) + len(AMD_BOGUS)}")
-            # второй запуск: продолжает с курсора, и journalctl вызывается без -k (иначе потеряли бы прошлую загрузку)
+            # EN: second run: continues from the cursor, journalctl is called without -k (or the last boot would be lost)
+            # RU: второй запуск: продолжает с курсора, и journalctl вызывается без -k (иначе потеряли бы прошлую загрузку)
             open(lines, "w").close()
             subprocess.run([sys.executable, SCRIPT, "watch"], env=env, capture_output=True, timeout=60, check=False)
             with open(os.path.join(d, "args")) as f:
@@ -670,7 +721,9 @@ class TestWatchEndToEnd(Base):
             self.assertNotIn("-k", a1)
             self.assertIn("_TRANSPORT=kernel", a1)
             self.assertEqual(a2[a2.index("--after-cursor") + 1], f"s=x;i={len(BOOT_NOISE) + len(AMD_BOGUS)}")
-            self.assertNotIn("1:abc", p.stdout + p.stderr)   # токен не попадает в журнал службы
+            # EN: the token does not get into the log
+            # RU: токен не попадает в журнал службы
+            self.assertNotIn("1:abc", p.stdout + p.stderr)
         finally:
             stub.close()
 
@@ -685,7 +738,9 @@ class TestWatchEndToEnd(Base):
         state = os.path.join(d, "state")
         os.mkdir(state)
         with open(os.path.join(state, "cursor"), "w") as f:
-            f.write("s=torn;i=")   # оборванный при записи курсор — journalctl его не примет
+            # EN: a cursor torn during a write: journalctl will not accept it
+            # RU: оборванный при записи курсор: journalctl его не примет
+            f.write("s=torn;i=")
         env = dict(os.environ, HWERR_JOURNALCTL=fake, STATE_DIRECTORY=state, HWERR_NOTIFY_ENV=os.path.join(d, "no"),
                    FAKE_ARGS=os.path.join(d, "args"), FAKE_LINES=lines, FAKE_RC="1")
         env.pop("CREDENTIALS_DIRECTORY", None)
@@ -732,7 +787,9 @@ class TestWatchEndToEnd(Base):
     def test_selftest_writes_kmsg(self):
         d = self.tmpdir()
         k = os.path.join(d, "kmsg")
-        open(k, "w").close()   # selftest не создаёт файл (O_WRONLY без O_CREAT) — как /dev/kmsg
+        # EN: selftest does not create the file (O_WRONLY without O_CREAT), as with /dev/kmsg
+        # RU: selftest не создаёт файл (O_WRONLY без O_CREAT), как /dev/kmsg
+        open(k, "w").close()
         p = subprocess.run([sys.executable, SCRIPT, "selftest"], env=dict(os.environ, HWERR_KMSG=k),
                            capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0)

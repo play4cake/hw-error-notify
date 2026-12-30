@@ -1,6 +1,9 @@
-# Уведомления в Telegram об аппаратных ошибках из журнала ядра (hw-error-notify).
-# Ход работы: journalctl -u hw-error-notify. Место в журнале: /var/lib/hw-error-notify/cursor
-# (при DynamicUser — /var/lib/private/hw-error-notify/cursor).
+# EN: Telegram notifications about hardware errors from the kernel log (hw-error-notify).
+#   Progress: journalctl -u hw-error-notify. Position in the journal: /var/lib/hw-error-notify/cursor
+#   (with DynamicUser: /var/lib/private/hw-error-notify/cursor).
+# RU: Уведомления в Telegram об аппаратных ошибках из журнала ядра (hw-error-notify).
+#   Ход работы: journalctl -u hw-error-notify. Место в журнале: /var/lib/hw-error-notify/cursor
+#   (при DynamicUser: /var/lib/private/hw-error-notify/cursor).
 [Unit]
 Description=Аппаратные ошибки из журнала ядра (MCE, EDAC, PCIe AER, APEI) → Telegram
 After=systemd-journald.service network-online.target
@@ -11,21 +14,28 @@ Type=simple
 ExecStart=/usr/local/sbin/hw-error-notify watch
 Restart=always
 RestartSec=10
-# Отдельный временный пользователь без прав: журнал читает через группу systemd-journal, файл бота получает
-# от systemd (systemd читает его от root и отдаёт службе копию только для чтения).
+# EN: A separate temporary user without privileges: it reads the journal through the systemd-journal group and gets
+#   the bot file from systemd (systemd reads it as root and gives the service a read-only copy).
+# RU: Отдельный временный пользователь без прав: журнал читает через группу systemd-journal, файл бота получает
+#   от systemd (systemd читает его от root и отдаёт службе копию только для чтения).
 DynamicUser=yes
 SupplementaryGroups=systemd-journal
 StateDirectory=hw-error-notify
 LoadCredential=notify.env:/etc/container-notify.env
-# 1.1.0: клиент визора telegram-visord-notify (если стоит). Файла нет — systemd подставит запасное значение
-# из SetCredential, и служба шлёт напрямую, как раньше.
-# 1.1.1 (2026-12-28): запасное значение — «#», а не пустое: пустое `SetCredential=visord.env:` systemd 255/257
-# в файле юнита отбрасывает («Invalid syntax»), и без файла визора служба не запустилась бы.
+# EN: 1.1.0: the telegram-visord-notify client (if installed). Without the file systemd uses the fallback value
+#   from SetCredential, and the service sends directly, as before.
+#   1.1.1: the fallback value is "#", not empty: systemd 255/257 drops an empty `SetCredential=visord.env:`
+#   in a unit file ("Invalid syntax"), and without the visor file the service would not start.
+# RU: 1.1.0: клиент визора telegram-visord-notify (если стоит). Файла нет: systemd подставит запасное значение
+#   из SetCredential, и служба шлёт напрямую, как раньше.
+#   1.1.1: запасное значение «#», а не пустое: пустое `SetCredential=visord.env:` systemd 255/257
+#   в файле юнита отбрасывает («Invalid syntax»), и без файла визора служба не запустилась бы.
 LoadCredential=visord.env:/etc/telegram-visord.env
 SetCredential=visord.env:#
 Nice=10
 MemoryMax=128M
-# Ужесточение: нужен только журнал (чтение) и HTTPS до Telegram.
+# EN: Hardening: only the journal (read) and HTTPS to Telegram are needed.
+# RU: Ужесточение: нужен только журнал (чтение) и HTTPS до Telegram.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 PrivateTmp=yes

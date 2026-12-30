@@ -1,15 +1,26 @@
 #!/bin/bash
-# install.sh — установка hw-error-notify на машине, от root (из копии этого репо на машине).
-# С рабочей машины на другие: ./deploy.sh <ssh-хост>… install|test|selftest|scan|status|log|uninstall
+# EN: install.sh: install hw-error-notify on a machine, as root (from a copy of this repo on that machine).
+#   From your workstation to other machines: ./deploy.sh <ssh-host>… install|test|selftest|scan|status|log|uninstall
 #
-#   install    положить скрипт и службу, включить и запустить службу (следит с текущего момента)
-#   test       отправить в Telegram проверочное сообщение (бот и чат)
-#   selftest   записать в журнал ядра проверочную строку и убедиться, что служба её отправила
-#   scan       показать аппаратные ошибки за текущую загрузку (ничего не отправляет); за 30 дней:
-#              /usr/local/sbin/hw-error-notify scan --since -30d
-#   status     состояние службы и последние строки её журнала
-#   log        журнал службы за 7 дней
-#   uninstall  остановить и удалить службу и скрипт; место в журнале (/var/lib/private/hw-error-notify) остаётся
+#     install    install the script and the service, enable and start the service (it watches from the current moment)
+#     test       send a test message to Telegram (bot and chat)
+#     selftest   write a test line to the kernel log and make sure the service has sent it
+#     scan       show hardware errors of the current boot (sends nothing); for 30 days:
+#                /usr/local/sbin/hw-error-notify scan --since -30d
+#     status     service state and the last lines of its log
+#     log        last 60 lines of the service log for 7 days
+#     uninstall  stop and remove the service and the script; the journal position (/var/lib/private/hw-error-notify) stays
+# RU: install.sh: установка hw-error-notify на машине, от root (из копии этого репо на машине).
+#   С рабочей машины на другие: ./deploy.sh <ssh-хост>… install|test|selftest|scan|status|log|uninstall
+#
+#     install    положить скрипт и службу, включить и запустить службу (следит с текущего момента)
+#     test       отправить в Telegram проверочное сообщение (бот и чат)
+#     selftest   записать в журнал ядра проверочную строку и убедиться, что служба её отправила
+#     scan       показать аппаратные ошибки за текущую загрузку (ничего не отправляет); за 30 дней:
+#                /usr/local/sbin/hw-error-notify scan --since -30d
+#     status     состояние службы и последние строки её журнала
+#     log        последние 60 строк журнала службы за 7 дней
+#     uninstall  остановить и удалить службу и скрипт; место в журнале (/var/lib/private/hw-error-notify) остаётся
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,18 +36,24 @@ install)
   for c in python3 journalctl systemctl; do command -v "$c" >/dev/null || die "нет программы $c"; done
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "нужен python3 3.8 или новее"
   getent group systemd-journal >/dev/null || die "нет группы systemd-journal — служба не сможет читать журнал"
-  # 2026-12-27: LoadCredential= есть только с systemd 247; в старом (Ubuntu 20.04, EL8) служба молча осталась бы
-  # без файла бота.
+  # EN: LoadCredential= exists only since systemd 247; on an older one (Ubuntu 20.04, EL8) the service would silently
+  #   run without the bot file.
+  # RU: LoadCredential= есть только с systemd 247; в старом (Ubuntu 20.04, EL8) служба молча осталась бы
+  #   без файла бота.
   sdv=$(systemctl --version | awk 'NR==1 {print $2}'); sdv=${sdv%%[!0-9]*}
   [ "${sdv:-0}" -ge 247 ] || die "нужен systemd 247 или новее (LoadCredential), здесь ${sdv:-?}"
-  # Без файла бота systemd не запустит службу (LoadCredential) — проверяем заранее.
+  # EN: Without the bot file systemd will not start the service (LoadCredential), so check in advance.
+  # RU: Без файла бота systemd не запустит службу (LoadCredential), поэтому проверяем заранее.
   [ -f "$ENV_FILE" ] || die "нет $ENV_FILE (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL; 600 root) — сначала положите файл бота"
   [ "$(stat -c %u "$ENV_FILE")" = 0 ] || die "$ENV_FILE должен принадлежать root"
   (( 8#$(stat -c %a "$ENV_FILE") & 8#022 )) && die "$ENV_FILE могут менять группа или другие — нужно chmod 600"
   install -m 755 "$HERE/hw-error-notify" "$BIN"
-  # 1.1.0 (2026-12-28): ключ клиента визора telegram-visord-notify отдаётся службе, если он есть. Запасное значение
-  # SetCredential=visord.env:# (1.1.1: пустое systemd в юните отбрасывает) проверено на systemd 255, 257 и 259; на более старых (< 250)
-  # строки визора не ставим — там служба без файла визора могла бы не запуститься.
+  # EN: 1.1.0: the telegram-visord-notify client key is passed to the service if it exists. The fallback value
+  #   SetCredential=visord.env:# (1.1.1: systemd drops an empty one in a unit) is tested on systemd 255, 257 and 259;
+  #   on older ones (< 250) the visor lines are left out: there the service might not start without the visor file.
+  # RU: 1.1.0: ключ клиента визора telegram-visord-notify отдаётся службе, если он есть. Запасное значение
+  #   SetCredential=visord.env:# (1.1.1: пустое systemd в юните отбрасывает) проверено на systemd 255, 257 и 259;
+  #   на более старых (< 250) строки визора не ставим: там служба без файла визора могла бы не запуститься.
   if [ "${sdv:-0}" -ge 250 ]; then
     install -m 644 "$HERE/hw-error-notify.service" "$UNIT"
   else
@@ -80,7 +97,8 @@ uninstall)
   echo "удалено; место в журнале /var/lib/private/hw-error-notify оставлено"
   ;;
 *)
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in ru*) l=RU ;; *) l=EN ;; esac
+  awk -v l="$l:" 'NR > 1 && !/^#/ {exit} /^# (EN|RU): / {on = $2 == l; sub(/(EN|RU): /, "")} on {sub(/^# ?/, ""); print}' "$0"
   exit 2
   ;;
 esac

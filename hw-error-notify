@@ -1,31 +1,58 @@
 #!/usr/bin/env python3
-# hw-error-notify — следит за журналом ядра и шлёт в Telegram аппаратные ошибки: MCE (машинная проверка процессора),
-# EDAC (ошибки памяти), PCIe AER, APEI/GHES/BERT (ошибки, о которых сообщила прошивка), Memory failure, NMI от железа.
-# Ставится командой «install.sh install» в /usr/local/sbin, работает как служба hw-error-notify.service.
+# EN: hw-error-notify: watches the kernel log and sends hardware errors to Telegram: MCE (machine check of the CPU),
+#   EDAC (memory errors), PCIe AER, APEI/GHES/BERT (errors reported by firmware), Memory failure, NMI from hardware.
+#   "install.sh install" puts it into /usr/local/sbin; it runs as the hw-error-notify.service service.
 #
-#   hw-error-notify watch           следить за журналом ядра и слать события в Telegram (так запускает служба)
-#   hw-error-notify scan [АРГ…]     только показать, что нашлось бы в журнале (по умолчанию -b — текущая загрузка;
-#                                   например: scan --since -30d); ничего не отправляет
-#   hw-error-notify test            отправить в Telegram проверочное сообщение (проверка бота и чата)
-#   hw-error-notify selftest        записать в журнал ядра проверочную строку — служба должна прислать её в Telegram
-#                                   (проверка всей цепочки: журнал → служба → Telegram); нужен root
-#   hw-error-notify version
+#     hw-error-notify watch           watch the kernel log and send events to Telegram (this is how the service runs it)
+#     hw-error-notify scan [ARG…]     only show what would be found in the journal (default is -b, the current boot;
+#                                     for example: scan --since -30d); sends nothing
+#     hw-error-notify test            send a test message to Telegram (checks the bot and the chat)
+#     hw-error-notify selftest        write a test line to the kernel log, the service must send it to Telegram
+#                                     (checks the whole chain: journal → service → Telegram); needs root
+#     hw-error-notify version
+# RU: hw-error-notify: следит за журналом ядра и шлёт в Telegram аппаратные ошибки: MCE (машинная проверка процессора),
+#   EDAC (ошибки памяти), PCIe AER, APEI/GHES/BERT (ошибки, о которых сообщила прошивка), Memory failure, NMI от железа.
+#   Ставится командой «install.sh install» в /usr/local/sbin, работает как служба hw-error-notify.service.
 #
-# 2026-12-27: сделано после записи «[Hardware Error]: System Fatal error» на ПК с AMD Zen 3 (ядро 7.0) —
-# о таких записях надо узнавать сразу, а не при случайном просмотре журнала. Та запись оказалась ложной: ядро
-# опрашивает на втором и следующих ядрах Zen 3 банки MCA, которых там нет (IPID = 0), и принимает мусор за ошибку
-# (патч «x86/mce/amd: Don't poll unpopulated SMCA banks», ноябрь 2026; на 2026-12-27 ещё не в основной ветке ядра).
-# Такие события тоже присылаются, но без звука и с пометкой «похоже на ложную запись ядра» — см. is_bogus().
+#     hw-error-notify watch           следить за журналом ядра и слать события в Telegram (так запускает служба)
+#     hw-error-notify scan [АРГ…]     только показать, что нашлось бы в журнале (по умолчанию -b, текущая загрузка;
+#                                     например: scan --since -30d); ничего не отправляет
+#     hw-error-notify test            отправить в Telegram проверочное сообщение (проверка бота и чата)
+#     hw-error-notify selftest        записать в журнал ядра проверочную строку, служба должна прислать её в Telegram
+#                                     (проверка всей цепочки: журнал → служба → Telegram); нужен root
+#     hw-error-notify version
+
+# EN: Reason: the record "[Hardware Error]: System Fatal error" on AMD Zen 3 (kernel 7.0). Such records should be
+#   noticed at once, not when someone happens to read the log. That record turned out to be false: on the second and
+#   later Zen 3 cores the kernel polls MCA banks that do not exist there (IPID = 0) and takes garbage for an error
+#   (patch "x86/mce/amd: Don't poll unpopulated SMCA banks", November 2026; not in the mainline kernel as of 2026-12-27).
+#   Such events are sent too, but silently and marked as "looks like a false kernel record", see is_bogus().
+# RU: Причина: запись «[Hardware Error]: System Fatal error» на AMD Zen 3 (ядро 7.0). О таких записях надо узнавать
+#   сразу, а не при случайном просмотре журнала. Та запись оказалась ложной: ядро опрашивает на втором и следующих
+#   ядрах Zen 3 банки MCA, которых там нет (IPID = 0), и принимает мусор за ошибку
+#   (патч «x86/mce/amd: Don't poll unpopulated SMCA banks», ноябрь 2026; на 2026-12-27 ещё не в основной ветке ядра).
+#   Такие события тоже присылаются, но без звука и с пометкой «похоже на ложную запись ядра», см. is_bogus().
 #
-# Устройство: один процесс «journalctl -f -o json _TRANSPORT=kernel». Строки, похожие на аппаратную ошибку
-# (MATCH, кроме IGNORE), собираются в событие: ядро пишет одну ошибку пачкой строк, пачка — строки с промежутком
-# ≤ GROUP_GAP_S секунд (шторм ошибок режется на события по GROUP_MAX_LINES строк / GROUP_MAX_S секунд). Одно
-# событие — одно сообщение. Одна категория и тяжесть (mce/edac/aer/… × неисправленная/исправленная) — не чаще раза
-# в RATE_S секунд: остальное считается и приходит одной сводкой (отложенное хранится на диске). Место в журнале
-# (курсор) хранится в STATE_DIR — после перезапуска и перезагрузки служба дочитывает пропущенное, в том числе строки,
-# записанные прямо перед сбоем. Нет связи с Telegram (например, api.telegram.org недоступен из сети машины) —
-# сообщение ждёт в очереди STATE_DIR/queue.json и уходит, когда связь появится; TG_API_URL в файле бота — свой адрес
-# Bot API (ретранслятор). Сообщение, которое Telegram отверг насовсем (4xx), не блокирует очередь — пропускается.
+# EN: Design: one process "journalctl -f -o json _TRANSPORT=kernel". Lines that look like a hardware error
+#   (MATCH, except IGNORE) are collected into an event: the kernel writes one error as a burst of lines, a burst is
+#   lines with a gap of ≤ GROUP_GAP_S seconds (an error storm is cut into events by GROUP_MAX_LINES lines /
+#   GROUP_MAX_S seconds). One event is one message. One category and severity (mce/edac/aer/… × uncorrected/corrected)
+#   is sent at most once per RATE_S seconds: the rest is counted and comes as one summary (held events are kept on
+#   disk). The journal position (cursor) is kept in STATE_DIR: after a restart or reboot the service reads what it
+#   missed, including the lines written right before a crash. No connection to Telegram (for example, api.telegram.org
+#   is unreachable from the machine's network): the message waits in STATE_DIR/queue.json and goes out when the
+#   connection is back; TG_API_URL in the bot file is your own Bot API address (relay). A message that Telegram
+#   rejected for good (4xx) does not block the queue, it is skipped.
+# RU: Устройство: один процесс «journalctl -f -o json _TRANSPORT=kernel». Строки, похожие на аппаратную ошибку
+#   (MATCH, кроме IGNORE), собираются в событие: ядро пишет одну ошибку пачкой строк, пачка это
+#   строки с промежутком ≤ GROUP_GAP_S секунд (шторм ошибок режется на события по GROUP_MAX_LINES строк /
+#   GROUP_MAX_S секунд). Одно событие: одно сообщение. Одна категория и тяжесть (mce/edac/aer/… ×
+#   неисправленная/исправленная) не чаще раза в RATE_S секунд: остальное считается и приходит одной сводкой
+#   (отложенное хранится на диске). Место в журнале (курсор) хранится в STATE_DIR: после перезапуска и перезагрузки
+#   служба дочитывает пропущенное, в том числе строки, записанные прямо перед сбоем. Нет связи с Telegram (например,
+#   api.telegram.org недоступен из сети машины): сообщение ждёт в очереди STATE_DIR/queue.json и уходит, когда связь
+#   появится; TG_API_URL в файле бота: свой адрес Bot API (ретранслятор). Сообщение, которое Telegram
+#   отверг насовсем (4xx), не блокирует очередь, оно пропускается.
 import html
 import json
 import os
@@ -43,8 +70,10 @@ import urllib.request
 VERSION = "1.1.1"
 NAME = "hw-error-notify"
 
-# Файл бота — тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
-# Служба получает его через systemd (LoadCredential=notify.env), ручные команды от root читают сам файл.
+# EN: The bot file is the same as for container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, optional TG_THREAD_ID).
+#   The service gets it through systemd (LoadCredential=notify.env), manual commands run as root read the file itself.
+# RU: Файл бота тот же, что у container-notify (TG_BOT_TOKEN, TG_CHAT_ID, HOST_LABEL, необязательный TG_THREAD_ID).
+#   Служба получает его через systemd (LoadCredential=notify.env), ручные команды от root читают сам файл.
 NOTIFY_ENV = os.environ.get("HWERR_NOTIFY_ENV", "/etc/container-notify.env")
 CRED_NAME = "notify.env"
 STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/hw-error-notify").split(":")[0]
@@ -58,22 +87,31 @@ def _num(name, default):
     return float(v) if re.fullmatch(r"\d+(\.\d+)?", v) else default
 
 
-GROUP_GAP_S = _num("HWERR_GROUP_GAP_S", 3.0)   # строки одного события идут подряд, обычно за доли секунды
-RATE_S = _num("HWERR_RATE_S", 600.0)           # одна категория — не чаще раза в 10 минут
+# EN: lines of one event come in a row, usually within fractions of a second
+# RU: строки одного события идут подряд, обычно за доли секунды
+GROUP_GAP_S = _num("HWERR_GROUP_GAP_S", 3.0)
+# EN: one category at most once per 10 minutes
+# RU: одна категория не чаще раза в 10 минут
+RATE_S = _num("HWERR_RATE_S", 600.0)
 TG_RETRY_S = _num("HWERR_TG_RETRY_S", 5.0)
-QUEUE_RETRY_S = _num("HWERR_QUEUE_RETRY_S", 300.0)   # неотправленное — повтор раз в 5 мин
-QUEUE_MAX = 30                                 # неотправленных сообщений храним не больше (старые выпадают)
-CURSOR_SAVE_S = 10.0                           # курсор пишем на диск не чаще раза в 10 с
-MAX_LINES = 25                                 # строк события в сообщении
+QUEUE_RETRY_S = _num("HWERR_QUEUE_RETRY_S", 300.0)   # retry unsent every 5 min · неотправленное: повтор раз в 5 мин
+QUEUE_MAX = 30  # max unsent messages kept (oldest drop out) · неотправленных храним не больше (старые выпадают)
+CURSOR_SAVE_S = 10.0  # cursor goes to disk at most every 10 s · курсор пишем на диск не чаще раза в 10 с
+MAX_LINES = 25                                 # event lines in a message · строк события в сообщении
 MAX_LINE_LEN = 300
-BODY_MAX = 3000                                # символов текста ядра в сообщении (у Telegram предел 4096)
-GROUP_MAX_LINES = 200                          # шторм ошибок: событие закрывается после стольких строк…
-GROUP_MAX_S = 30.0                             # …или через столько секунд от первой строки
+# EN: characters of kernel text in a message (Telegram limit is 4096)
+# RU: символов текста ядра в сообщении (у Telegram предел 4096)
+BODY_MAX = 3000
+GROUP_MAX_LINES = 200  # error storm: close the event after N lines… · шторм ошибок: закрыть событие после N строк…
+GROUP_MAX_S = 30.0  # …or N seconds after the first line · …или через N секунд от первой строки
 SELFTEST_TEXT = "hw-error-notify self-test: проверка цепочки журнал -> служба -> Telegram (это не ошибка)"
 
-# Строки журнала ядра, которые считаем аппаратной ошибкой. Привязаны к началу строки (префикс подсистемы ядра):
-# 2026-12-27 (проверка перед публикацией) — иначе обычный пользователь подделал бы тревогу через имя процесса
-# (до 15 символов) или имя файла в строках ядра вида «имя[pid]: segfault at … in файл».
+# EN: Kernel log lines treated as a hardware error. They are anchored to the start of the line (kernel subsystem
+#   prefix): otherwise an ordinary user could fake an alert through a process name (up to 15 characters) or a file name
+#   in kernel lines like "name[pid]: segfault at … in file".
+# RU: Строки журнала ядра, которые считаем аппаратной ошибкой. Привязаны к началу строки (префикс подсистемы
+#   ядра): иначе обычный пользователь подделал бы тревогу через имя процесса (до 15 символов) или имя файла
+#   в строках ядра вида «имя[pid]: segfault at … in файл».
 MATCH = re.compile(r"""
     ^(?:[\w.-]+:\ )?(?:\{\d+\})?\[Hardware\ Error\]           # MCE (AMD/Intel), APEI GHES, BERT
   | ^mce:\ .*\bMachine\ [Cc]heck
@@ -86,15 +124,18 @@ MATCH = re.compile(r"""
   | ^(?:Uhhuh\.\ )?NMI\b.*\b(?:SERR|IOCK|unknown\ reason)
   | ^hw-error-notify\ self-test:
 """, re.VERBOSE)
-# Служебные строки загрузки, в которых есть те же слова, но это не ошибки; и строки ядра с текстом пользователя
-# (имя процесса, имя файла) — их подделать может кто угодно.
+# EN: Boot service lines that contain the same words but are not errors; and kernel lines with user text
+#   (process name, file name): anyone can fake those.
+# RU: Служебные строки загрузки, в которых есть те же слова, но это не ошибки; и строки ядра с текстом
+#   пользователя (имя процесса, имя файла): их подделать может кто угодно.
 IGNORE = re.compile(
     r"enabled with IRQ|In-kernel MCE decoding enabled|EDAC MC: Ver|Thermal monitoring enabled"
     r"|AER: enabled|HEST: |GHES: APEI firmware first mode|BERT: Boot Error Record Table support"
     r"|Error Record Serialization Table"
     r"|\[\d+\]:? (?:segfault at|general protection|trap |syscall )|^traps: |\(\d+\) used greatest stack depth"
     r"|unexpected fatal signal")
-# Продолжение уже начатого события (только внутри него): подробности PCIe AER идут строками без ключевых слов.
+# EN: Continuation of an already started event (only inside it): PCIe AER details come as lines without keywords.
+# RU: Продолжение уже начатого события (только внутри него): подробности PCIe AER идут строками без ключевых слов.
 CONT = re.compile(r"PCIe Bus Error|error status/mask=|(?:^|:)\s+\[\s?\d+\]\s+[A-Za-z]|TLP Header|AER: +\w")
 FATAL = re.compile(r"Fatal|fatal|Uncorrect|uncorrect|\bUE\b|\bPCC\b|Memory failure|Machine Check Exception"
                    r"|event severity: (?:fatal|recoverable)")
@@ -120,7 +161,9 @@ def is_match(line):
 
 
 def wanted(line, in_group):
-    """Строка начинает событие (is_match) или продолжает уже открытое (CONT)."""
+    """EN: The line starts an event (is_match) or continues an open one (CONT).
+    RU: Строка начинает событие (is_match) или продолжает уже открытое (CONT).
+    """
     return is_match(line) or (in_group and bool(CONT.search(line)) and not IGNORE.search(line))
 
 
@@ -141,8 +184,10 @@ def category(line):
 
 
 def is_bogus(lines):
-    # Ложная запись ядра на AMD (Zen 3 и др.): банк MCA, которого нет на этом ядре процессора. Признаки — декодер
-    # не знает банк («Bank N is reserved») и IPID равен 0 (у настоящего банка IPID задаёт блок процессора).
+    # EN: A false kernel record on AMD (Zen 3 and others): an MCA bank that does not exist on this CPU core. Signs: the
+    #   decoder does not know the bank ("Bank N is reserved") and IPID is 0 (in a real bank IPID names the CPU block).
+    # RU: Ложная запись ядра на AMD (Zen 3 и др.): банк MCA, которого нет на этом ядре процессора. Признаки: декодер
+    #   не знает банк («Bank N is reserved») и IPID равен 0 (у настоящего банка IPID задаёт блок процессора).
     text = "\n".join(lines)
     return bool(re.search(r"Bank \d+ is reserved", text) and re.search(r"IPID: 0x0+\b", text))
 
@@ -157,7 +202,9 @@ def severity(lines):
 
 
 class Group:
-    """Одно событие: строки ядра, записанные подряд (промежуток ≤ GROUP_GAP_S)."""
+    """EN: One event: kernel lines written in a row (gap ≤ GROUP_GAP_S).
+    RU: Одно событие: строки ядра, записанные подряд (промежуток ≤ GROUP_GAP_S).
+    """
 
     def __init__(self, ts, line):
         self.first_ts = self.last_ts = ts
@@ -169,8 +216,11 @@ class Group:
         self.lines.append(line)
 
     def closes_before(self, ts, line):
-        """Новая строка уже не входит в это событие: пауза, шторм (предел строк/времени — иначе событие не
-        закроется часами, а строки копятся в памяти) или самопроверка рядом с настоящей ошибкой."""
+        """EN: The new line no longer belongs to this event: a pause, a storm (limit of lines/time, otherwise the event
+          would not close for hours while lines pile up in memory) or a self-test next to a real error.
+        RU: Новая строка уже не входит в это событие: пауза, шторм (предел строк/времени, иначе событие не
+          закроется часами, а строки копятся в памяти) или самопроверка рядом с настоящей ошибкой.
+        """
         return (ts - self.last_ts > GROUP_GAP_S or len(self.lines) >= GROUP_MAX_LINES
                 or ts - self.first_ts > GROUP_MAX_S
                 or (is_match(line) and (category(line) == "selftest") != (self.cat == "selftest")))
@@ -190,12 +240,16 @@ class Group:
 
 
 def kind_of(g):
-    """Тяжесть события для лимита и журнала: bogus (ложная запись ядра) / fatal / corrected / unknown."""
+    """EN: Event severity for the limit and the log: bogus (false kernel record) / fatal / corrected / unknown.
+    RU: Тяжесть события для лимита и журнала: bogus (ложная запись ядра) / fatal / corrected / unknown.
+    """
     return "bogus" if g.cat == "mce" and is_bogus(g.lines) else severity(g.lines)
 
 
 def build_message(g, host, suppressed=0, since_ts=None):
-    """Текст сообщения (HTML) и громкость: громко — только неисправленные ошибки, не похожие на ложные."""
+    """EN: Message text (HTML) and loudness: loud only for uncorrected errors that do not look false.
+    RU: Текст сообщения (HTML) и громкость: громко только неисправленные ошибки, не похожие на ложные.
+    """
     bogus = g.cat == "mce" and is_bogus(g.lines)
     sev = severity(g.lines)
     if g.cat == "selftest":
@@ -214,8 +268,10 @@ def build_message(g, host, suppressed=0, since_ts=None):
     if g.cat != "selftest":
         head += f" · {sev_ru}"
     parts = [head, f"🕒 {when}"]
-    # 2026-12-27: предел и по строкам, и по общей длине — 25 длинных строк EDAC дали бы > 4096 символов, Telegram
-    # отвечает 400, и сообщение не ушло бы никогда.
+    # EN: limit both the lines and the total length: 25 long EDAC lines would give > 4096 characters, Telegram
+    #   answers 400, and the message would never go out
+    # RU: предел и по строкам, и по общей длине: 25 длинных строк EDAC дали бы > 4096 символов, Telegram
+    #   отвечает 400, и сообщение не ушло бы никогда
     shown, used = [], 0
     for ln in g.lines[:MAX_LINES]:
         s = ln[:MAX_LINE_LEN] + ("…" if len(ln) > MAX_LINE_LEN else "")
@@ -240,17 +296,21 @@ def build_message(g, host, suppressed=0, since_ts=None):
     return "\n".join(parts), loud
 
 
-# --- Telegram ---------------------------------------------------------------------------------------------------
+# --- Telegram: bot file · Telegram: файл бота ---
 def parse_env(text):
-    """Ключ=значение по строкам, без выполнения файла (строки «$(…)» — просто текст); последнее значение главнее."""
+    """EN: Key=value by lines, the file is not executed ("$(…)" is just text); the last value wins.
+    RU: Ключ=значение по строкам, без выполнения файла (строки «$(…)» это просто текст); последнее значение главнее.
+    """
     out = {}
     for raw in text.splitlines():
         m = re.match(r"\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$", raw)
         if not m:
             continue
         v = m.group(2).strip()
-        # 2026-12-27: комментарий в конце строки («KEY=знач   # пояснение», как в примере container-notify) — не
-        # часть значения; в кавычках — значение до закрывающей кавычки.
+        # EN: a comment at the end of the line ("KEY=value   # note", as in the container-notify example) is not a part
+        #   of the value; in quotes the value goes up to the closing quote
+        # RU: комментарий в конце строки («KEY=знач   # пояснение», как в примере container-notify) не часть
+        #   значения; в кавычках берётся значение до закрывающей кавычки
         q = re.match(r"""(["'])(.*?)\1\s*(?:#.*)?$""", v)
         v = q.group(2) if q else re.split(r"\s+#", v, maxsplit=1)[0].strip()
         out[m.group(1)] = v
@@ -258,8 +318,11 @@ def parse_env(text):
 
 
 def load_notify_env(path=None, check_owner=True):
-    """Бот из файла. Служба: файл из systemd-credentials (его готовит systemd от root). Вручную: файл должен
-    принадлежать root и не меняться группой и другими — иначе токен и подпись могли подменить."""
+    """EN: The bot from the file. Service: the file from systemd credentials (systemd prepares it as root). Manual run:
+      the file must belong to root and not be writable by group and others, or the token and label could be replaced.
+    RU: Бот из файла. Служба: файл из systemd-credentials (его готовит systemd от root). Вручную: файл должен
+      принадлежать root и не меняться группой и другими, иначе токен и подпись могли подменить.
+    """
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     if path is None and cred_dir and os.path.isfile(os.path.join(cred_dir, CRED_NAME)):
         path, check_owner = os.path.join(cred_dir, CRED_NAME), False
@@ -282,7 +345,8 @@ def load_notify_env(path=None, check_owner=True):
         log(f"TG_CHAT_ID в {path} не похож на id чата — Telegram пропущен")
         return None
     thread = env.get("TG_THREAD_ID", "")
-    # TG_API_URL — свой адрес Bot API (ретранслятор, если api.telegram.org с машины недоступен); только https://
+    # EN: TG_API_URL: your own Bot API address (a relay, if the machine cannot reach api.telegram.org); https:// only
+    # RU: TG_API_URL: свой адрес Bot API (ретранслятор, если api.telegram.org с машины недоступен); только https://
     api = env.get("TG_API_URL", "").rstrip("/")
     if api and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?", api):
         log(f"TG_API_URL в {path} не похож на https-адрес — беру {TG_API}")
@@ -291,18 +355,26 @@ def load_notify_env(path=None, check_owner=True):
             "host": env.get("HOST_LABEL", "") or socket.gethostname().split(".")[0], "api": api or TG_API}
 
 
-# --- визор telegram-visord-notify (1.1.0, 2026-12-28: все алерты через один визор) ---------
-# Если на машине стоит клиент визора (файл TV_URL / TV_TOKEN / TV_FALLBACK_AFTER), сообщения идут в визор по HTTP:
-# его очередь, бот хоста, подпись «hw-error-notify · хост». Клиент tv-send служба не вызывает: она работает под
-# DynamicUser, а файл клиента — root 600. systemd отдаёт службе копию файла (LoadCredential=visord.env); файла нет —
-# SetCredential=visord.env: подставляет пустое значение, и всё идёт напрямую, как раньше.
+# --- telegram-visord-notify visor (1.1.0) · визор telegram-visord-notify (1.1.0) ---
+# EN: If the visor client is installed on the machine (a file with TV_URL / TV_TOKEN / TV_FALLBACK_AFTER), messages
+#   go to the visor over HTTP: its queue, the host's bot, the footer "hw-error-notify · host". The service does not
+#   call the tv-send client: it runs under DynamicUser, and the client file is root 600. systemd gives the service
+#   a copy of the file (LoadCredential=visord.env); without the file SetCredential=visord.env:# gives a lone "#",
+#   and everything goes directly, as before.
+# RU: Если на машине стоит клиент визора (файл TV_URL / TV_TOKEN / TV_FALLBACK_AFTER), сообщения идут в визор
+#   по HTTP: его очередь, бот хоста, подпись «hw-error-notify · хост». Клиент tv-send служба не вызывает: она
+#   работает под DynamicUser, а файл клиента root 600. systemd отдаёт службе копию файла
+#   (LoadCredential=visord.env); файла нет: SetCredential=visord.env:# подставляет один знак «#»,
+#   и всё идёт напрямую, как раньше.
 VISOR_ENV = os.environ.get("HWERR_VISOR_ENV", "/etc/telegram-visord.env")
 VISOR_CRED = "visord.env"
-FOOTER_RE = re.compile(r"\n<i>🖥 [^\n]*</i>\Z")    # своя подпись — визор ставит свою
+FOOTER_RE = re.compile(r"\n<i>🖥 [^\n]*</i>\Z")  # own footer: the visor adds its own · своя подпись: визор ставит свою
 
 
 def load_visor_env(path=None, check_owner=True):
-    """Настройки визора или None (визора нет — шлём напрямую). Пустой файл = визор не настроен."""
+    """EN: Visor settings or None (no visor: send directly). An empty file means the visor is not configured.
+    RU: Настройки визора или None (визора нет: шлём напрямую). Пустой файл: визор не настроен.
+    """
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     if path is None and cred_dir:
         path, check_owner = os.path.join(cred_dir, VISOR_CRED), False
@@ -319,7 +391,9 @@ def load_visor_env(path=None, check_owner=True):
     except OSError:
         return None
     if not env.get("TV_URL") and not env.get("TV_TOKEN"):
-        return None   # 1.1.1: только комментарий «#» (запасное SetCredential) — визор не настроен, молча напрямую
+        # EN: 1.1.1: only the "#" comment (fallback SetCredential): the visor is not configured, silently send directly
+        # RU: 1.1.1: только комментарий «#» (запасное SetCredential): визор не настроен, молча напрямую
+        return None
     url, token = env.get("TV_URL", "").rstrip("/"), env.get("TV_TOKEN", "")
     if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?", url) or not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
         log(f"{path}: TV_URL или TV_TOKEN не похожи на настройки визора — визор пропущен, шлю напрямую")
@@ -328,26 +402,37 @@ def load_visor_env(path=None, check_owner=True):
     return {"url": url, "token": token, "fallback": int(fb) if fb.isdigit() else 0}
 
 
-SENT, RETRY, DROP = "sent", "retry", "drop"   # отправлено / повторить позже / Telegram отверг насовсем
-BAD = "bad"   # визор не принял сам запрос или ключ машины — повтор не поможет, шлём напрямую
-# 400, которые на деле про настройку бота, а не про текст сообщения (опечатка в TG_CHAT_ID / TG_THREAD_ID, группа
-# стала супергруппой, у бота нет прав) — такие сообщения ждут в очереди, а не пропускаются (1.0.2, проверка 12-27).
+# EN: sent / retry later / Telegram rejected it for good
+# RU: отправлено / повторить позже / Telegram отверг насовсем
+SENT, RETRY, DROP = "sent", "retry", "drop"
+# EN: the visor did not accept the request itself or the machine key: a retry will not help, send directly
+# RU: визор не принял сам запрос или ключ машины: повтор не поможет, шлём напрямую
+BAD = "bad"
+# EN: 400 replies that are really about the bot settings, not the message text (a typo in TG_CHAT_ID / TG_THREAD_ID,
+#   the group became a supergroup, the bot has no rights): such messages wait in the queue, they are not skipped (1.0.2).
+# RU: 400, которые на деле про настройку бота, а не про текст сообщения (опечатка в TG_CHAT_ID / TG_THREAD_ID, группа
+#   стала супергруппой, у бота нет прав): такие сообщения ждут в очереди, а не пропускаются (1.0.2).
 BOT_PROBLEM = re.compile(r"chat not found|thread not found|upgraded to a supergroup|bot was (?:kicked|blocked)"
                          r"|not enough rights|have no rights|not a member", re.I)
 
 
 def _desc(info):
-    """Пояснение Bot API для журнала: только безопасные символы, похожее на токен — замазано (свой TG_API_URL мог бы
-    вернуть путь запроса с токеном)."""
+    """EN: Bot API description for the log: safe characters only, anything like a token is masked (your own TG_API_URL
+      could return the request path with the token).
+    RU: Пояснение Bot API для журнала: только безопасные символы, похожее на токен замазано (свой TG_API_URL
+      мог бы вернуть путь запроса с токеном).
+    """
     d = re.sub(r"[^\w .,:;()'\"-]", "", str(info.get("description", "")))
     return re.sub(r"\d+:[A-Za-z0-9_-]{20,}", "<токен>", d)[:200]
 
 
 def _tg_error(e):
-    """Ответ Bot API на ошибку ({"ok": false, "description": …, "parameters": …}) или {} (не JSON — прокси и т.п.)."""
+    """EN: Bot API error reply ({"ok": false, "description": …, "parameters": …}) or {} (not JSON: a proxy etc.).
+    RU: Ответ Bot API на ошибку ({"ok": false, "description": …, "parameters": …}) или {} (не JSON: прокси и т.п.).
+    """
     try:
         d = json.loads(e.read(65536).decode("utf-8", "replace"))
-    except Exception:   # noqa: BLE001 — любой мусор в ответе = «не ответ Bot API»
+    except Exception:   # noqa: BLE001 - any junk = "not a Bot API reply" · любой мусор в ответе = «не ответ Bot API»
         return {}
     return d if isinstance(d, dict) else {}
 
@@ -366,11 +451,15 @@ def tg_send(cfg, text, loud, attempts=3):
                 if r.status == 200:
                     return SENT
                 err = f"HTTP {r.status}"
-        except urllib.error.HTTPError as e:   # в тексте ошибок нет адреса — токен не попадает в журнал
+        # EN: the error text has no address, so the token does not get into the log
+        # RU: в тексте ошибок нет адреса, токен не попадает в журнал
+        except urllib.error.HTTPError as e:
             err = f"HTTP {e.code}"
             info = _tg_error(e)
             e.close()
-            if e.code == 429:   # слишком часто — ждать, сколько сказал Telegram
+            # EN: too often: wait as long as Telegram says
+            # RU: слишком часто: ждать, сколько сказал Telegram
+            if e.code == 429:
                 p = info.get("parameters")
                 ra = p.get("retry_after") if isinstance(p, dict) else None
                 if isinstance(ra, int) and ra > 0:
@@ -378,17 +467,22 @@ def tg_send(cfg, text, loud, attempts=3):
             elif 400 <= e.code < 500 and info.get("ok") is False:
                 desc = _desc(info)
                 if e.code in (401, 403, 404) or BOT_PROBLEM.search(desc):
-                    # 1.0.2: дело не в сообщении, а в боте (токен отозван или с опечаткой, бот убран из чата, чат или
-                    # тема не найдены) — повторять сейчас бесполезно, но и выбрасывать нельзя: раньше такие ответы
-                    # стирали всю очередь по одному. Сообщение ждёт, пока бота не починят.
+                    # EN: 1.0.2: the problem is the bot, not the message (token revoked or mistyped, the bot was removed
+                    #   from the chat, chat or topic not found): retrying now is useless, but dropping is wrong too: such
+                    #   replies used to wipe the whole queue one by one. The message waits until the bot is fixed.
+                    # RU: 1.0.2: дело не в сообщении, а в боте (токен отозван или с опечаткой, бот убран из чата, чат или
+                    #   тема не найдены): повторять сейчас бесполезно, но и выбрасывать нельзя: раньше такие ответы
+                    #   стирали всю очередь по одному. Сообщение ждёт, пока бота не починят.
                     log(f"Telegram не принимает бота ({err}: {desc}) — проверьте токен, чат и тему в файле бота")
                     return RETRY
                 if e.code in (400, 413):
-                    # 2026-12-27: Bot API отверг само сообщение (кривой текст, слишком большое) — повтор не поможет;
-                    # раньше такое сообщение навсегда вставало первым в очередь и держало все следующие.
+                    # EN: Bot API rejected the message itself (malformed text, too large): a retry will not help; such a
+                    #   message used to stay first in the queue forever and hold all the next ones
+                    # RU: Bot API отверг само сообщение (кривой текст, слишком большое): повтор не поможет; раньше такое
+                    #   сообщение навсегда вставало первым в очередь и держало все следующие
                     log(f"Telegram отверг сообщение ({err}: {desc}) — повтор не поможет, сообщение пропущено")
                     return DROP
-        except Exception as e:   # noqa: BLE001 — сеть, TLS, кривой ответ ретранслятора (http.client.*)
+        except Exception as e:  # noqa: BLE001 - network, TLS, bad relay reply · сеть, TLS, кривой ответ ретранслятора
             err = type(e).__name__
         log(f"Telegram: попытка {attempt + 1} не удалась ({err})")
         if attempt + 1 < attempts:
@@ -397,10 +491,14 @@ def tg_send(cfg, text, loud, attempts=3):
 
 
 def visor_post(v, text, loud, ts=None):
-    """Сообщение в визор: SENT (принято или склеено), BAD (запрос или ключ отвергнут), RETRY (визор недоступен)."""
+    """EN: Message to the visor: SENT (accepted or merged), BAD (request or key rejected), RETRY (visor unavailable).
+    RU: Сообщение в визор: SENT (принято или склеено), BAD (запрос или ключ отвергнут), RETRY (визор недоступен).
+    """
     body = {"service": NAME, "text": FOOTER_RE.sub("", text), "level": "crit" if loud else "info", "silent": not loud}
     if ts:
-        body["ts"] = ts   # визор сам добавит «⏳ задержано», если сообщение ждало дольше 5 минут
+        # EN: the visor itself adds "⏳ delayed" if the message waited longer than 5 minutes
+        # RU: визор сам добавит «⏳ задержано», если сообщение ждало дольше 5 минут
+        body["ts"] = ts
     req = urllib.request.Request(v["url"] + "/v1/send", json.dumps(body, ensure_ascii=False).encode(),
                                  {"Content-Type": "application/json", "Authorization": "Bearer " + v["token"]})
     try:
@@ -414,14 +512,19 @@ def visor_post(v, text, loud, ts=None):
             log(f"визор не принял сообщение (HTTP {code}{why}) — шлю напрямую")
             return BAD
         log(f"визор: HTTP {code} — сообщение подождёт в очереди")
-    except Exception as e:   # noqa: BLE001 — сеть, TLS, кривой ответ
+    except Exception as e:   # noqa: BLE001 - network, TLS, bad reply · сеть, TLS, кривой ответ
         log(f"визор недоступен ({type(e).__name__}) — сообщение подождёт в очереди")
     return RETRY
 
 
 def deliver(cfg, text, loud, ts=None, attempts=3):
-    """Визор, если настроен. Напрямую ботом — если визора нет, он отверг запрос или сообщение ждёт дольше
-    TV_FALLBACK_AFTER (VPS — 10 мин; на ПК 0 — только ждать). ts — время события для задержанных из очереди."""
+    """EN: The visor, if configured. Directly through the bot if there is no visor, it rejected the request or the message
+      has waited longer than TV_FALLBACK_AFTER (VPS: 10 min; 0 on a PC: only wait). ts: event time for delayed
+      messages from the queue.
+    RU: Визор, если настроен. Напрямую ботом, если визора нет, он отверг запрос или сообщение ждёт дольше
+      TV_FALLBACK_AFTER (VPS: 10 мин; на ПК 0: только ждать). ts: время события для задержанных
+      из очереди.
+    """
     v = cfg.get("visor")
     if v:
         res = visor_post(v, text, loud, ts)
@@ -438,15 +541,19 @@ def deliver(cfg, text, loud, ts=None, attempts=3):
     return tg_send(cfg, text, loud, attempts)
 
 
-# --- журнал -----------------------------------------------------------------------------------------------------
+# --- journal · журнал ---
 def entry_fields(line):
-    """(курсор, время, текст) из строки «journalctl -o json» или None."""
+    """EN: (cursor, time, text) from a "journalctl -o json" line or None.
+    RU: (курсор, время, текст) из строки «journalctl -o json» или None.
+    """
     try:
         d = json.loads(line)
     except ValueError:
         return None
     msg = d.get("MESSAGE", "")
-    if isinstance(msg, list):   # не-UTF-8 текст журнал отдаёт массивом байтов
+    # EN: the journal gives non-UTF-8 text as an array of bytes
+    # RU: не-UTF-8 текст журнал отдаёт массивом байтов
+    if isinstance(msg, list):
         msg = bytes(b & 0xFF for b in msg if isinstance(b, int)).decode("utf-8", "replace")
     if not isinstance(msg, str):
         msg = ""
@@ -458,7 +565,9 @@ def entry_fields(line):
 
 
 def iter_groups(entries):
-    """Собрать события из потока (курсор, время, текст) — для scan и тестов."""
+    """EN: Collect events from a stream of (cursor, time, text), for scan and tests.
+    RU: Собрать события из потока (курсор, время, текст), для scan и тестов.
+    """
     g = None
     for _cur, ts, msg in entries:
         if g and g.closes_before(ts, msg):
@@ -475,7 +584,9 @@ def iter_groups(entries):
 
 
 def atomic_write(path, data):
-    """Записать файл целиком: через .tmp + fsync + rename — после сбоя питания либо старый файл, либо новый."""
+    """EN: Write the whole file through .tmp + fsync + rename: after a power loss there is either the old file or the new.
+    RU: Записать файл целиком через .tmp + fsync + rename: после сбоя питания либо старый файл, либо новый.
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -490,26 +601,37 @@ class Watcher:
         self.cfg = cfg
         self.host = cfg["host"] if cfg else socket.gethostname().split(".")[0]
         self.group = None
-        self.group_seen = 0.0              # когда (по часам службы) пришла последняя строка события
-        # Лимит — по «категория:тяжесть» (aer:corrected, edac:fatal…): неисправленная ошибка не ждёт 10 минут
-        # из-за исправленной той же категории (2026-12-27).
-        self.last_sent = {}                # ключ → время отправки
-        self.cursor = None                 # последняя обработанная запись
-        self.safe_cursor = None            # до какой записи всё отправлено или отложено на диск (его и сохраняем)
+        # EN: when (by the service clock) the last line of the event came
+        # RU: когда (по часам службы) пришла последняя строка события
+        self.group_seen = 0.0
+        # EN: The limit is per "category:severity" (aer:corrected, edac:fatal…): an uncorrected error does not wait
+        #   10 minutes because of a corrected one of the same category.
+        # RU: Лимит по «категория:тяжесть» (aer:corrected, edac:fatal…): неисправленная ошибка не ждёт 10 минут
+        #   из-за исправленной той же категории.
+        self.last_sent = {}                # key → time sent · ключ → время отправки
+        self.cursor = None                 # last processed record · последняя обработанная запись
+        # EN: up to this record everything is sent or put aside on disk (this is the one we save)
+        # RU: до какой записи всё отправлено или отложено на диск (его и сохраняем)
+        self.safe_cursor = None
         self.saved = None
         self.saved_at = 0.0
         self.cursor_file = os.path.join(STATE_DIR, "cursor")
-        # Очередь неотправленного: нет связи с Telegram (домашний ПК без VPN, сбой сети) — сообщение не теряется,
-        # хранится в STATE_DIR/queue.json и уходит, когда связь появится (с пометкой «задержано»).
+        # EN: Queue of unsent messages: no connection to Telegram (a home PC without VPN, a network failure), the message
+        #   is not lost, it is kept in STATE_DIR/queue.json and goes out when the connection is back (marked "delayed").
+        # RU: Очередь неотправленного: нет связи с Telegram (домашний ПК без VPN, сбой сети), сообщение не теряется,
+        #   хранится в STATE_DIR/queue.json и уходит, когда связь появится (с пометкой «задержано»).
         self.queue_file = os.path.join(STATE_DIR, "queue.json")
         self.queue = self.load_queue()
         self.queue_try = 0.0
-        # Отложенные лимитом события: ключ → [сколько, с какого времени, последнее событие]. Хранятся на диске
-        # (STATE_DIR/suppressed.json): курсор уже ушёл дальше них, и после сбоя они иначе пропали бы.
+        # EN: Events held by the limit: key → [how many, since when, last event]. They are kept on disk
+        #   (STATE_DIR/suppressed.json): the cursor is already past them, and after a crash they would be lost.
+        # RU: Отложенные лимитом события: ключ → [сколько, с какого времени, последнее событие]. Хранятся на диске
+        #   (STATE_DIR/suppressed.json): курсор уже ушёл дальше них, и после сбоя они иначе пропали бы.
         self.suppressed_file = os.path.join(STATE_DIR, "suppressed.json")
         self.suppressed = self.load_suppressed()
 
-    # курсор
+    # EN: cursor
+    # RU: курсор
     def load_cursor(self):
         try:
             with open(self.cursor_file, encoding="ascii") as f:
@@ -535,7 +657,8 @@ class Watcher:
             pass
         self.saved = None
 
-    # очередь неотправленного
+    # EN: queue of unsent messages
+    # RU: очередь неотправленного
     def load_queue(self):
         try:
             with open(self.queue_file, encoding="utf-8") as f:
@@ -568,7 +691,8 @@ class Watcher:
                  else "очередь: Telegram отверг сообщение — убрано из очереди") + f", осталось {len(self.queue)}")
         self.save_queue()
 
-    # отложенное лимитом
+    # EN: events held by the limit
+    # RU: отложенное лимитом
     def load_suppressed(self):
         try:
             with open(self.suppressed_file, encoding="utf-8") as f:
@@ -592,9 +716,11 @@ class Watcher:
         except OSError as e:
             log(f"не удалось сохранить отложенные события ({type(e).__name__})")
 
-    # события
+    # EN: events
+    # RU: события
     def feed(self, cursor, ts, msg):
-        # сначала закрыть старое событие — курсор при этом ещё на предыдущей записи (она последняя в событии)
+        # EN: first close the old event: the cursor is still on the previous record (the last one of the event)
+        # RU: сначала закрыть старое событие: курсор при этом ещё на предыдущей записи (она последняя в событии)
         if self.group and self.group.closes_before(ts, msg):
             self.flush()
         if wanted(msg, self.group is not None):
@@ -614,7 +740,9 @@ class Watcher:
         due = [k for k in self.suppressed if now - self.last_sent.get(k, 0) >= RATE_S]
         for key in due:
             n, since, g = self.suppressed.pop(key)
-            self.send(g, n - 1, since)   # последнее отложенное событие + сколько было до него
+            # EN: last held event + how many before it
+            # RU: последнее отложенное событие + сколько было до него
+            self.send(g, n - 1, since)
         if due:
             self.save_suppressed()
         self.retry_queue()
@@ -628,7 +756,9 @@ class Watcher:
         if g.cat != "selftest" and time.time() - self.last_sent.get(key, 0) < RATE_S:
             n, since, _ = self.suppressed.get(key, [0, g.first_ts, None])
             self.suppressed[key] = [n + 1, since, g]
-            self.save_suppressed()   # до сдвига курсора — иначе после сбоя событие потерялось бы
+            # EN: before moving the cursor, otherwise the event would be lost after a crash
+            # RU: до сдвига курсора, иначе после сбоя событие потерялось бы
+            self.save_suppressed()
             log(f"событие {key}: {len(g.lines)} строк — отложено (лимит, всего отложено {n + 1})")
         else:
             self.send(g)
@@ -641,7 +771,8 @@ class Watcher:
         if not self.cfg:
             log(f"событие {g.cat} ({kind}): {len(g.lines)} строк — Telegram не настроен")
             return
-        # очередь не пуста — связи нет: не ждём 3 попытки, встаём в очередь за остальными
+        # EN: the queue is not empty, so there is no connection: do not wait for 3 attempts, join the queue
+        # RU: очередь не пуста, значит связи нет: не ждём 3 попытки, встаём в очередь за остальными
         res = RETRY if self.queue else deliver(self.cfg, text, loud)
         if res == RETRY:
             self.queue = (self.queue + [{"text": text, "loud": loud, "ts": time.time()}])[-QUEUE_MAX:]
@@ -663,13 +794,16 @@ class Watcher:
 
 
 def journal_cmd(cursor):
-    # _TRANSPORT=kernel, а не -k: -k включает -b, и строки прошлой загрузки (перед сбоем) были бы потеряны.
+    # EN: _TRANSPORT=kernel, not -k: -k implies -b, and lines of the previous boot (before a crash) would be lost.
+    # RU: _TRANSPORT=kernel, а не -k: -k включает -b, и строки прошлой загрузки (перед сбоем) были бы потеряны.
     cmd = [JOURNALCTL, "-f", "-o", "json", "--no-pager", "--output-fields=MESSAGE", "_TRANSPORT=kernel"]
     return cmd + (["--after-cursor", cursor] if cursor else ["-n", "0"])
 
 
 def with_visor(cfg):
-    """Файл бота нужен и с визором: из него подпись хоста и запасной путь напрямую."""
+    """EN: The bot file is needed with the visor too: it gives the host label and the direct fallback path.
+    RU: Файл бота нужен и с визором: из него подпись хоста и запасной путь напрямую.
+    """
     if cfg:
         cfg["visor"] = load_visor_env()
         log(f"визор: {cfg['visor']['url']}" if cfg["visor"] else "визор не настроен — Telegram напрямую")
@@ -701,16 +835,22 @@ def cmd_watch():
             continue
         if r:
             chunk = os.read(fd, 65536)
-            if not chunk:   # journalctl завершился — пусть systemd перезапустит службу
+            # EN: journalctl exited: let systemd restart us
+            # RU: journalctl завершился: пусть systemd перезапустит
+            if not chunk:
                 code = p.wait()
                 if code < 0 or stop:
-                    # 2026-12-27: остановка службы — systemd шлёт SIGTERM всей группе, journalctl может выйти
-                    # раньше, чем сработает наш обработчик; это не сбой (иначе unit помечался «failed»).
+                    # EN: service stop: systemd sends SIGTERM to the whole group, journalctl may exit before our handler
+                    #   runs; this is not a failure (otherwise the unit was marked "failed")
+                    # RU: остановка службы: systemd шлёт SIGTERM всей группе, journalctl может выйти раньше, чем сработает
+                    #   наш обработчик; это не сбой (иначе unit помечался «failed»)
                     break
                 log(f"journalctl завершился (код {code}) — выхожу, systemd перезапустит")
                 if cursor and code > 0 and w.cursor is None and time.monotonic() - started < 15:
-                    # 2026-12-27: битый курсор (обрыв питания при записи и т.п.) — journalctl сразу выходит с
-                    # ошибкой, и служба перезапускалась бы так бесконечно, не присылая ничего. Курсор забываем.
+                    # EN: a broken cursor (power loss during a write etc.): journalctl exits with an error at once, and
+                    #   the service would restart like this forever without sending anything. Forget the cursor.
+                    # RU: битый курсор (обрыв питания при записи и т.п.): journalctl сразу выходит с ошибкой, и служба
+                    #   перезапускалась бы так бесконечно, не присылая ничего. Курсор забываем.
                     w.forget_cursor()
                     log("journalctl не принял сохранённое место в журнале — оно удалено, "
                         "после перезапуска слежу с текущего момента")
@@ -762,7 +902,8 @@ def cmd_test():
 
 
 def cmd_selftest():
-    # <4> — уровень warning; строка уйдёт в журнал ядра так же, как настоящая ошибка, и служба её подхватит.
+    # EN: <4> is the warning level; the line gets into the kernel log like a real error, and the service picks it up.
+    # RU: <4> это уровень warning; строка уйдёт в журнал ядра так же, как настоящая ошибка, и служба её подхватит.
     if KMSG == "/dev/kmsg":
         try:
             with open("/proc/sys/kernel/printk_devkmsg", encoding="ascii") as f:
@@ -772,7 +913,7 @@ def cmd_selftest():
         if devkmsg == "off":
             log("kernel.printk_devkmsg=off — ядро молча отбрасывает строки из /dev/kmsg, самопроверка невозможна")
             return 1
-    try:   # без O_CREAT/O_TRUNC: только запись в существующее устройство
+    try:   # no O_CREAT/O_TRUNC: only write to an existing device · только запись в существующее устройство
         fd = os.open(KMSG, os.O_WRONLY | os.O_NOCTTY)
         try:
             os.write(fd, f"<4>{SELFTEST_TEXT}\n".encode())
@@ -798,8 +939,17 @@ def main(argv):
     if cmd == "version":
         print(f"{NAME} {VERSION}")
         return 0
+    lc = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    lang, on = "RU" if lc.startswith("ru") else "EN", False
     with open(__file__, encoding="utf-8") as f:
-        print("".join(ln[2:] if ln.startswith("# ") else "\n" for ln in f.readlines()[1:13]), end="")
+        for ln in f.readlines()[1:]:
+            if not ln.startswith("#"):
+                break
+            m = re.match(r"# (EN|RU): ", ln)
+            if m:
+                on = m.group(1) == lang
+            if on:
+                print(ln[m.end():] if m else ln[2:] or "\n", end="")
     return 2
 
 
