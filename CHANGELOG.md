@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- README: a table of contents for both languages; documentation only.
 - README: a banner, pictures (Telegram messages, terminals, diagram) and one row of badges; no code changes.
 - README: the English and Russian parts now match, comments moved out of the code blocks. No code changes.
 
